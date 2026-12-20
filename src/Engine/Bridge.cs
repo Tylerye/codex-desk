@@ -1,0 +1,440 @@
+global using System;
+global using System.Threading;
+global using System.Threading.Tasks;
+global using System.Linq;
+global using System.Collections.Generic;
+global using System.IO;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CodexAccountSwitcher.Core;
+using HarnessPanel;
+
+// The Swift host is the sole owner of profile operations. No credentials in this protocol.
+static class Guard {
+    public static int LoginAllowed;
+    internal static bool AllowedUrl(string? text){
+        if(string.IsNullOrEmpty(text) || text.Length>16384 || text.Any(c=>char.IsControl(c)||c=='"'||c=='\\'))return false;
+        if(!Uri.TryCreate(text,UriKind.Absolute,out var uri) || uri.Scheme!="https" || !uri.IsDefaultPort ||
+            uri.UserInfo.Length!=0 || uri.Fragment.Length!=0 || uri.Query.Length<2)return false;
+        return uri.IdnHost is "auth.openai.com" or "chatgpt.com";
+    }
+    internal static void OpenLogin(string? url){
+        if(Interlocked.Exchange(ref LoginAllowed,0)!=1 || !AllowedUrl(url)){
+            Failure=41;throw new IOException("Unexpected browser request");
+        }
+        try{
+            if(!Fixture)Process.Start(new ProcessStartInfo(url!){UseShellExecute=true})?.Dispose();
+            Console.WriteLine("stage browser");
+        }catch(Exception){Failure=42;throw new IOException("Browser unavailable");}
+    }
+    public static volatile bool Confirmed,Fixture,Closed;
+    public static long RefreshEpoch;
+    public static volatile int Failure;
+    public static void Prepare(ProcessStartInfo start){
+        if(!Fixture)return;
+        start.FileName=Environment.ProcessPath!;
+        start.WorkingDirectory=AppContext.BaseDirectory;
+        start.ArgumentList.Add(typeof(Guard).Assembly.Location);
+        start.ArgumentList.Add("--fake-host");
+    }
+    public static async Task Desktop(bool close,Func<Task> real){
+        if(!close && !Closed)throw new IOException("Unexpected restart.");
+        Console.WriteLine(close?"stage close":"stage restart");
+        try{
+            if(!Fixture)await real();
+            Closed=close;
+        }catch(Exception e){
+            Failure=close?(e is TimeoutException?32:31):15;
+            throw;
+        }
+    }
+    public static void BeforeClose(){
+        if(!Confirmed)throw new IOException("No confirmed switch.");
+        Confirmed=false;
+        // The previous request was cancelled and drained before closeDesktop.
+        Interlocked.Exchange(ref RefreshEpoch,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    }
+}
+sealed class SerialContext:SynchronizationContext {
+    public override void Post(SendOrPostCallback d,object? o)=>d(o);
+}
+static class Bridge {
+    static string operation="",expectedKey="";
+    static async Task<int> CleanHost(){
+        string path=Verify();
+        var temp=Directory.CreateTempSubdirectory("Desk-Isolated-");
+        string data=Path.Combine(temp.FullName,"store"),home=temp.CreateSubdirectory("home").FullName;
+        try{
+            await using var core=new CoreClient(path,data,home);
+            int snapshots=0;core.Changed+=()=>Interlocked.Increment(ref snapshots);
+            await core.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            if(snapshots==0 || core.State.ActiveAccountID!=null || core.State.Accounts.Length!=0 || core.State.Error!=null ||
+                !Directory.Exists(Path.Combine(data,"accounts")))return 18;
+            Console.WriteLine("Isolated host started; empty profile confirmed.");
+            return 0;
+        }finally{
+            // Empty directories only, never recurse into user files.
+            foreach(var dir in new[]{Path.Combine(data,"accounts"),data,home,temp.FullName})
+                if(Directory.Exists(dir))Directory.Delete(dir,false);
+        }
+    }
+    static readonly string Store=DeskPaths.Store;
+    static readonly string Runtime=Path.Combine(AppContext.BaseDirectory,"Native");
+    static string LocalHome(){
+        var path=DeskPaths.Home();
+        if(!Directory.Exists(path))throw new IOException("Start Codex first");
+        DeskPaths.RejectLinks(path);
+        string local=Path.Combine(DeskPaths.AppRoot,"LocalHome.txt");
+        if(File.Exists(local) && Directory.Exists(DeskPaths.Alias)){
+            var alias=new DirectoryInfo(DeskPaths.Alias);
+            if(alias.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+               !DeskPaths.Same(alias.ResolveLinkTarget(false)?.FullName??"",path))throw new IOException();
+        }
+        if(DeskPaths.Same(path,Store) || path.StartsWith(Store+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException();
+        return path;
+    }
+    static string Verify(){
+        if(!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("CODEX_SWITCHER_DATA_HOME")) ||
+           !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("CODEX_SWITCHER_HOST_PATH")))throw new IOException();
+        foreach(string dir in new[]{Runtime,Path.GetDirectoryName(Runtime)!})
+            if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)throw new IOException();
+        foreach(var pair in NativeHashes.Files){
+            string path=Path.Combine(Runtime,pair.Key);
+            if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException();
+            using var f=File.OpenRead(path);
+            if(Convert.ToHexString(SHA256.HashData(f))!=pair.Value)throw new IOException();
+        }
+        return Path.Combine(Runtime,"SwitcherHost.exe");
+    }
+    static bool AutoReset(){
+        string file=Path.Combine(Store,"settings.json");
+        if(!File.Exists(file))return false;
+        if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0 || new FileInfo(file).Length>65536)throw new IOException();
+        using var f=File.OpenRead(file);
+        using var obj=JsonDocument.Parse(f);
+        return obj.RootElement.TryGetProperty("autoResetEnabled",out var flag) && flag.GetBoolean();
+    }
+    static int Main(string[] args){
+        try {
+            if(args.SequenceEqual(new[]{"--clean-test"})){
+                SynchronizationContext.SetSynchronizationContext(new SerialContext());
+                return CleanHost().GetAwaiter().GetResult();
+            }
+            if(args.SequenceEqual(new[]{"--test"}))return Test().GetAwaiter().GetResult();
+            if(args.SequenceEqual(new[]{"--home-check"})){
+                _=LocalHome();
+                Console.WriteLine("Home matches physical profile. No host started.");
+                return 0;
+            }
+            if(args.SequenceEqual(new[]{"--verify-runtime"})){_=Verify();Console.WriteLine("Local runtime verified");return 0;}
+            if(args.SequenceEqual(new[]{"--fixture"}))return Fixture();
+            if(args.SequenceEqual(new[]{"--fake-host"}))return SyntheticHost();
+            if(args.SequenceEqual(new[]{"--inspect"})){
+                if(!Console.IsOutputRedirected)return 2;
+                try{return LoginInspector.Preview(LocalHome(),Store,DeskPaths.Legacy);}catch{return 33;}
+            }
+            if(args.Length>0 && !args.SequenceEqual(new[]{"--ready"}))return 2;
+            DeskPaths.RejectLinks(Store);
+            var key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(DeskPaths.StoreFor(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),true)).ToUpperInvariant())));
+            using var gate=new Mutex(true,@"Local\CodexAccountSwitcher-"+key,out var owner);
+            if(!owner)return 10;
+            try{
+                if(Process.GetProcessesByName("SwitcherHost").Length!=0 || Process.GetProcessesByName("Codex-Account-Switcher").Length!=0)return 10;
+                if(args.Length==0)Console.WriteLine("stage verify");
+                string engine=Verify();
+                if(AutoReset())return 11;
+                if(args.Length!=0){Console.WriteLine("Engine verified, no account actions");return 0;}
+                if(!Read(out Guid active,out Guid target))return 2;
+                string home;
+                try{home=LocalHome();}catch(Exception){return 33;}
+                if(!File.Exists(Path.Combine(home,"auth.json")))return 28;
+                if(!Directory.Exists(Store) && (operation!="bootstrap" || DeskPaths.Legacy))return 46;
+                if(operation=="bootstrap" && DeskPaths.Legacy && !File.Exists(Path.Combine(Store,"accounts.json")))return 46;
+                SynchronizationContext.SetSynchronizationContext(new SerialContext());
+                return Execute(engine,home,active,target).GetAwaiter().GetResult();
+            }finally{gate.ReleaseMutex();}
+        }catch(Exception ex){
+            if(args.SequenceEqual(new[]{"--test"}))Console.WriteLine($"Fixture exception: {ex.GetType().Name} in {ex.TargetSite?.Name}");
+            return 12;
+        }
+    }
+    static bool Read(out Guid active,out Guid target){
+        active=target=Guid.Empty;
+        if(!Console.IsInputRedirected || !Console.IsOutputRedirected)return false;
+        string[] request=(Console.ReadLine()??"").TrimStart('\uFEFF').Split(' ');
+        if(request.Length is not (3 or 4) || !Guid.TryParseExact(request[1],"N",out active) ||
+           !Guid.TryParseExact(request[2],"N",out target) )return false;
+        operation=request[0];
+        if(request.Length==4){
+            if(request[3].Length!=64 || !request[3].All(Uri.IsHexDigit))return false;
+            expectedKey=request[3];
+        }
+        if(operation=="bootstrap")return target==Guid.Empty && active==Guid.Empty;
+        if(active==Guid.Empty)return false;
+        return (operation=="switch-confirmed" || operation=="remove-confirmed") && target!=active && target!=Guid.Empty ||
+               (operation=="refresh" || operation=="add") && target==Guid.Empty;
+    }
+    static int Fixture(){
+        if(!Read(out var source,out var target))return 2;
+        Guid a=new Guid("11111111-1111-1111-1111-111111111111"),b=new Guid("22222222-2222-2222-2222-222222222222");
+        if(operation!="bootstrap" && (source!=a || target!=b && target!=Guid.Empty))return 13;
+        Guard.Fixture=true;
+        SynchronizationContext.SetSynchronizationContext(new SerialContext());
+        int rc=Execute(Environment.ProcessPath!,AppContext.BaseDirectory,source,target).GetAwaiter().GetResult();
+        if(rc==0)Console.WriteLine("fixture-ok");
+        return rc;
+    }
+    // Closed loop over stdio. No profile store, credentials, GUI or real desktop operations.
+    static int SyntheticHost(){
+        Guid a=new Guid("11111111-1111-1111-1111-111111111111"),b=new Guid("22222222-2222-2222-2222-222222222222");
+        void Send(object message)=>Console.WriteLine(JsonSerializer.Serialize(message));
+        var profiles=new List<Guid>{a,b};
+        void Snapshot(Guid active,bool loaded=false,bool adding=false)=>Send(new {kind="snapshot",state=new {
+            accounts=profiles.Select(id=>new {profile=new {id,displayName="test"},initials="X",usageStatus=loaded?"loaded":"idle"}).ToArray(),
+            activeAccountID=active,settings=new {autoResetEnabled=false},isMutating=false,isAddingAccount=adding,activeIdentityConfirmed=true,strings=new {} }});
+        string? command;
+        while((command=Console.ReadLine())!=null){
+            using var json=JsonDocument.Parse(command);
+            var msg=json.RootElement;
+            int id=msg.GetProperty("id").GetInt32();
+            switch(msg.GetProperty("command").GetString()){
+                case "initialize":
+                    if(operation=="bootstrap"){
+                        profiles.Clear();
+                        Snapshot(Guid.Empty);
+                        profiles.Add(a);
+                    }
+                    Snapshot(a);break;
+                case "add":
+                    Snapshot(a,false,true);
+                    Send(new {kind="platform",id=5,method="openBrowser",url="https://auth.openai.com/oauth/authorize?fixture=1"});
+                    using(var reply=JsonDocument.Parse(Console.ReadLine()??"{}")){
+                        if(reply.RootElement.GetProperty("error").ValueKind!=JsonValueKind.Null)return 2;
+                    }
+                    Send(new {kind="completed",id});
+                    Thread.Sleep(500);
+                    if(Console.In.Peek()>=0){
+                        using var request=JsonDocument.Parse(Console.ReadLine()??"{}");
+                        string? verb=request.RootElement.GetProperty("command").GetString();
+                        if(verb!="cancelAdd" && verb!="fixtureComplete")return 2;
+                        if(verb=="fixtureComplete")profiles.Add(Guid.NewGuid());
+                        Snapshot(a,true);
+                        Send(new {kind="completed",id=request.RootElement.GetProperty("id").GetInt32()});
+                    }
+                    continue;
+                case "refresh":Snapshot(a,true);break;
+                case "remove":
+                    if(msg.GetProperty("accountID").GetGuid()!=b || !profiles.Remove(b))return 1;
+                    Snapshot(a,true);break;
+                case "switch":
+                    if(msg.GetProperty("accountID").GetGuid()!=b)return 1;
+                    foreach(var action in new[]{"closeDesktop","reopenDesktop"}){
+                        Send(new {kind="platform",id=4,method=action});
+                        using var reply=JsonDocument.Parse(Console.ReadLine()??"{}");
+                        if(reply.RootElement.GetProperty("command").GetString()!="platformReply" ||
+                           reply.RootElement.GetProperty("error").ValueKind!=JsonValueKind.Null)return 2;
+                    }
+                    Snapshot(b);break;
+                default:return 1;
+            }
+            Send(new {kind="completed",id});
+            if(msg.GetProperty("command").GetString()=="switch"){Thread.Sleep(400);Snapshot(b,true);}
+        }
+        return 0;
+    }
+    static HashSet<Guid> CachedSince(long epoch){
+        var result=new HashSet<Guid>();
+        try{
+            string path=Path.Combine(Store,"usage-cache.json");
+            if(!File.Exists(path) || (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0 || new FileInfo(path).Length>524288)return result;
+            using var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            using var data=JsonDocument.Parse(f);
+            foreach(var entry in data.RootElement.GetProperty("entries").EnumerateArray()){
+                long at=entry.GetProperty("fetchedAt").GetDateTimeOffset().ToUnixTimeSeconds();
+                if(at>=epoch && at<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() && entry.TryGetProperty("usage",out var u) &&
+                   u.ValueKind==JsonValueKind.Object)result.Add(entry.GetProperty("profileID").GetGuid());
+            }
+        }catch(Exception){result.Clear();}
+        return result;
+    }
+    static async Task WaitForCache(CoreClient core){
+        Console.WriteLine("stage quotas");
+        long baseline=Interlocked.Read(ref Guard.RefreshEpoch);
+        var watch=Stopwatch.StartNew();
+        int last=-1;
+        while(true){
+            var rows=core.State.Accounts;
+            var fresh=Guard.Fixture?rows.Where(x=>x.UsageStatus=="loaded").Select(x=>x.Profile.Id).ToHashSet():CachedSince(baseline);
+            int count=rows.Count(x=>fresh.Contains(x.Profile.Id));
+            if(count!=last){Console.WriteLine($"quotas {count} {rows.Length}");last=count;}
+            if(count==rows.Length || watch.ElapsedMilliseconds>=25000 ||
+               (watch.ElapsedMilliseconds>=3000 && rows.All(x=>fresh.Contains(x.Profile.Id) || x.UsageStatus is "stale" or "unavailable")))break;
+            await Task.Delay(250);
+        }
+    }
+    static async Task<int> Execute(string path,string home,Guid active,Guid target){
+        Console.WriteLine("stage init");
+        Interlocked.Exchange(ref Guard.RefreshEpoch,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        FileStream? locked=null;
+        if(!Guard.Fixture){
+            try{
+                locked=LoginInspector.Open(Path.Combine(home,"auth.json"));
+                var pre=LoginInspector.Inspect(locked,Store,DeskPaths.Legacy,target);
+                if(operation=="bootstrap" ? !pre.Empty || expectedKey!=pre.Identity.Key
+                    : pre.Empty || pre.Active!=active || expectedKey!=pre.Identity.Key){
+                    locked.Dispose();return 28;
+                }
+            }catch{locked?.Dispose();return 30;}
+        }
+        using var readGuard=locked;
+        await using var core=new CoreClient(path,Guard.Fixture?AppContext.BaseDirectory:Store,home);
+        try{await core.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(45));}
+        catch(TimeoutException){return 25;}catch(Exception){return 26;}
+        finally{locked?.Dispose();}
+        Console.WriteLine("stage account");
+        if(operation=="bootstrap"){
+            if(core.State.ActiveAccountID is not Guid saved || !Ready(core.State,saved))return 28;
+            active=saved;
+        }
+        int code;
+        try{
+            if(operation=="add" || operation=="remove-confirmed"){
+                code=await Manage(core,active,target,operation=="add");
+            }else code=await Apply(core,active,target);
+        }catch(Exception){return Guard.Failure!=0?Guard.Failure:27;}
+        if(Guard.Failure!=0)return Guard.Failure;
+        if(code!=0)return code;
+        if(!Guard.Fixture){
+            Guid result=operation=="switch-confirmed"?target:active;
+            try{
+                using var read=LoginInspector.Open(Path.Combine(home,"auth.json"));
+                var actual=LoginInspector.Inspect(read,Store,DeskPaths.Legacy);
+                if(actual.Empty || actual.Active!=result)return 14;
+                Console.WriteLine($"verified {result:N}");
+            }catch{return 14;}
+        }
+        if(!Guard.Fixture || target!=Guid.Empty || operation=="add")await WaitForCache(core);
+        foreach(var row in core.State.Accounts){
+            if(!Guard.Fixture && LoginInspector.SavedPlan(Store,row.Profile.Id,row.Profile.Email) is string plan)
+                Console.WriteLine($"plan {row.Profile.Id:N} {plan}");
+            if(row.Subscription!=null)
+                Console.WriteLine(row.Profile.Id.ToString("N")+" "+row.Subscription.ActiveUntil.ToLocalTime().ToString("yyyy-MM-dd"));
+        }
+        return 0;
+    }
+    static async Task<int> Manage(IAccountClient core,Guid active,Guid target,bool add){
+        var s=core.State;
+        if(!Ready(s,active) || !string.IsNullOrWhiteSpace(s.Error))return 13;
+        var before=s.Accounts.Select(r=>r.Profile.Id).ToHashSet();
+        if(!add){
+            if(target==Guid.Empty || target==active || !before.Remove(target))return 13;
+            Console.WriteLine("stage remove");
+            Interlocked.Exchange(ref Guard.RefreshEpoch,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            await core.CommandAsync("remove",target);
+            var result=core.State;
+            if(!Ready(result,active) || !before.SetEquals(result.Accounts.Select(r=>r.Profile.Id)))return 44;
+            if(!Guard.Fixture){
+                if(Directory.Exists(Path.Combine(Store,"accounts",target.ToString("D"))))return 44;
+                string cache=Path.Combine(Store,"usage-cache.json");
+                if(File.Exists(cache)){
+                    if(new FileInfo(cache).Length>524288 || (File.GetAttributes(cache)&FileAttributes.ReparsePoint)!=0)return 44;
+                    using var data=JsonDocument.Parse(File.ReadAllBytes(cache));
+                    if(data.RootElement.GetProperty("entries").EnumerateArray().Any(x=>x.GetProperty("profileID").GetGuid()==target))return 44;
+                }
+            }
+            return 0;
+        }
+        if(target!=Guid.Empty)return 13;
+        Console.WriteLine("stage login");
+        bool cancel=false;
+        Interlocked.Exchange(ref Guard.LoginAllowed,1);
+        try{
+            await core.CommandAsync("add");
+            var stop=Task.Run(()=>Console.ReadLine());
+            var elapsed=Stopwatch.StartNew();
+            while(core.State.IsAddingAccount){
+                if(!cancel && (stop.IsCompleted || elapsed.Elapsed.TotalSeconds>=600)){
+                    cancel=true;Interlocked.Exchange(ref Guard.LoginAllowed,0);
+                    await core.CommandAsync("cancelAdd");
+                }else if(Guard.Fixture && !cancel && elapsed.ElapsedMilliseconds>=400){
+                    await core.CommandAsync("fixtureComplete");
+                }
+                if(elapsed.Elapsed.TotalSeconds>625)return 45;
+                await Task.Delay(150);
+            }
+        }finally{Interlocked.Exchange(ref Guard.LoginAllowed,0);}
+        var final=core.State;
+        if(!Ready(final,active))return 45;
+        var current=final.Accounts.Select(r=>r.Profile.Id).ToHashSet();
+        if(current.Count==before.Count+1 && before.IsSubsetOf(current)){
+            Interlocked.Exchange(ref Guard.RefreshEpoch,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            await core.CommandAsync("refresh");
+            return 0;
+        }
+        if(cancel && current.SetEquals(before) && string.IsNullOrWhiteSpace(final.Error))return 40;
+        return 43;
+    }
+    static bool Ready(AccountSnapshot s,Guid current)=>s.ActiveAccountID==current && s.ActiveIdentityConfirmed &&
+        !s.IsAddingAccount && !s.IsMutating && !s.Settings.AutoResetEnabled &&
+        s.Accounts.Count(r=>r.Profile.Id==current)==1 && s.Accounts.Select(r=>r.Profile.Id).Distinct().Count()==s.Accounts.Length;
+    static async Task<int> Apply(IAccountClient client,Guid active,Guid target){
+        var s=client.State;
+        if(s.Error?.Contains("4393")==true)return 33;
+        if(!s.ActiveIdentityConfirmed || s.ActiveAccountID==null)return 28;
+        if(s.IsAddingAccount || s.IsMutating)return 29;
+        if(!Ready(s,active))return 13;
+        if(target==Guid.Empty)return 0;
+        if(!String.IsNullOrWhiteSpace(s.Error))return 30;
+        if(target==active || !s.Accounts.Any(r=>r.Profile.Id==target))return 13;
+        Guard.Confirmed=true;
+        try{await client.CommandAsync("switch",target);}
+        finally{Guard.Confirmed=false;}
+        var after=client.State;
+        if(!Ready(after,target))return 14;
+        return after.Error==null?0:15;
+    }
+    sealed class Fake(AccountSnapshot input):IAccountClient {
+        public AccountSnapshot State{get;private set;}=input;
+        public bool fail;
+        public int calls;
+        public event Action? Changed {add{} remove{}}
+        public Task CommandAsync(string c,Guid? accountID=null,bool? value=null,string? language=null){
+            if(c!="switch" || !Guard.Confirmed)throw new Exception();
+            calls++;Guard.BeforeClose();
+            if(!fail)State=State with {ActiveAccountID=accountID};
+            return Task.CompletedTask;
+        }
+    }
+    static async Task<int> Test(){
+        Guid a=Guid.NewGuid(),b=Guid.NewGuid();
+        var rows=new[]{a,b}.Select(id=>new AccountRow(new Profile(id,"test",null),"X",null,null)).ToArray();
+        var s=AccountSnapshot.Empty with {Accounts=rows,ActiveAccountID=a};
+        if(LoginInspector.Test()!=0)return 1;
+        int checks=8;
+        foreach(var bad in new[]{s with {ActiveAccountID=b},s with {ActiveIdentityConfirmed=false},s with {IsMutating=true},
+                s with {IsAddingAccount=true},s with {Error="test"},s with {Accounts=[rows[0],rows[0]]},
+                s with {Settings=new Preferences(AutoResetEnabled:true)}}){
+            var denied=new Fake(bad);
+            if(await Apply(denied,a,b) is not (13 or 28 or 29 or 30) || denied.calls!=0)return 1;
+            checks++;
+        }
+        var fake=new Fake(s);
+        if(await Apply(fake,a,a)!=13||await Apply(fake,a,Guid.NewGuid())!=13||await Apply(fake,a,Guid.Empty)!=0||fake.calls!=0)return 1;
+        if(await Apply(fake,a,b)!=0||await Apply(fake,b,a)!=0||fake.calls!=2||Guard.Confirmed)return 1;
+        fake.fail=true;
+        if(await Apply(fake,a,b)!=14 || Guard.Confirmed)return 1;
+        try{Guard.BeforeClose();return 1;}catch(IOException){}
+        if(!Guard.AllowedUrl("https://auth.openai.com/oauth/authorize?fixture=1") ||
+           !Guard.AllowedUrl("https://chatgpt.com/login?fixture=1"))return 1;
+        foreach(var bad in new[]{"file:///fake","http://auth.openai.com/?a=1","https://example.com/?a=1",
+                "https://auth.openai.com.example.com/?a=1","https://auth.openai.com:8123/?a=1",
+                "https://test@auth.openai.com/?a=1","https://auth.openai.com/"}){
+            if(Guard.AllowedUrl(bad))return 1;checks++;
+        }
+        if(await Manage(fake,a,a,false)!=13 || await Manage(fake,a,Guid.Empty,false)!=13 ||
+            await Manage(fake,a,Guid.NewGuid(),false)!=13 || await Manage(fake,a,b,true)!=13)return 1;
+        Console.WriteLine("Bridge checks OK: "+(checks+13));return 0;
+    }
+}

@@ -1,0 +1,118 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Threading;
+
+namespace HarnessPanel {
+    // Read-only health markers contain no identity, input or microphone state.
+    internal sealed class VoiceDiagnostics:IDisposable {
+        readonly EventWaitHandle[] events=new EventWaitHandle[2];
+        static string Name(int i){return @"Local\CodexDesk.Voice.Ready.1."+i;}
+        public VoiceDiagnostics(){
+            for(int i=0;i<2;i++)events[i]=new EventWaitHandle(false,EventResetMode.ManualReset,Name(i));
+        }
+        public void Set(int i,bool value){
+            if(value)events[i].Set();else events[i].Reset();
+        }
+        public void Dispose(){foreach(var e in events){e.Reset();e.Dispose();}}
+        public static int Check(){
+            int count=0;
+            for(int i=0;i<2;i++){
+                bool active=false;
+                EventWaitHandle e;
+                if(EventWaitHandle.TryOpenExisting(Name(i),out e))using(e)active=e.WaitOne(0);
+                bool external=VoiceLink.Legacy(i);
+                if(active && !external)count++;
+                Program.Report("{0} Connected={1} External={2}",DeskSettings.Modules[i],active,external);
+            }
+            return count==2?0:1;
+        }
+    }
+    partial class Pulse {
+        VoiceManager voiceManager;
+        VoiceDiagnostics voiceHealth;
+        DispatcherTimer voiceTimer;
+        readonly TextBlock[] voiceLabels=new TextBlock[2];
+        readonly Action<bool>[] setSwitch=new Action<bool>[2];
+        bool changingKeys,pollingVoice;
+        void InitVoice(){
+            voiceManager=new VoiceManager(settings);
+            voiceHealth=new VoiceDiagnostics();
+            voiceManager.Update=RefreshVoiceView;
+            voiceTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(750)};
+            voiceTimer.Tick+=(o,e)=>CheckVoiceStatus();
+        }
+        void ResumeVoiceStatus(){
+            if(voiceTimer!=null && state.page==Screen.Settings && settings.IsOpen(SettingsSection.Voice) &&
+                WindowState==WindowState.Normal){voiceTimer.Start();CheckVoiceStatus();}
+        }
+        async void CheckVoiceStatus(){
+            if(pollingVoice || changingKeys || closed || state.page!=Screen.Settings || WindowState!=WindowState.Normal)return;
+            pollingVoice=true;
+            try{await voiceManager.Refresh();}catch{}finally{pollingVoice=false;}
+        }
+        void RefreshVoiceView(){
+            if(demo || closed || voiceManager==null)return;
+            for(int i=0;i<2;i++){
+                bool active=voiceManager.Active(i);
+                bool needsAccess=i==1 && voiceManager.NeedsPermission;
+                if(voiceHealth!=null)voiceHealth.Set(i,active);
+                if(state.page!=Screen.Settings || !controls.ContainsKey("voice:"+i))continue;
+                string label=voiceManager.Status(i);
+                voiceLabels[i].Text=label;Hint(voiceLabels[i],label);
+                var toggle=controls["voice:"+i];
+                if(setSwitch[i]!=null && !voiceManager.Working(i))setSwitch[i](active);
+                bool available=label!="Внешний модуль" && !voiceManager.Working(i) && !changingKeys;
+                toggle.IsEnabled=available;
+                toggle.Opacity=available?1:.63;
+                controls["bind:"+i].IsEnabled=available && !voiceManager.Busy;
+                if(i==1 && controls.ContainsKey("skyAllow")){
+                    var grant=controls["skyAllow"];
+                    var before=grant.Visibility;
+                    grant.Visibility=needsAccess?Visibility.Visible:Visibility.Collapsed;
+                    grant.IsEnabled=available && !voiceManager.Busy;
+                    if(before!=grant.Visibility && middle.Children.Count>0)ResizePanel();
+                }
+                Hint(toggle,label=="Внешний модуль"?"Сначала закрой прежний обработчик":active?"Выключить диктовку":
+                    i==1?"Включить диктовку Skydive":"Включить диктовку в Codex");
+            }
+        }
+        async void StartVoice(){
+            if(settings.enabled[0])await SetVoice(0,true);
+            // Auto-resume never elevates. Only the settings control can request permission.
+            if(!closed && settings.enabled[1])await SetVoice(1,true);
+        }
+        async void VoiceChange(int i,bool value){
+            if(demo){settings.enabled[i]=value;voiceLabels[i].Text=value?"Включено":"Выключено";SaveSoon();return;}
+            await SetVoice(i,value);
+        }
+        async void GrantSkyAccess(){
+            if(demo || closed || state.page!=Screen.Settings || !voiceManager.NeedsPermission ||
+                changingKeys || installing || voiceManager.Busy)return;
+            await SetVoice(1,true,true);
+        }
+        async Task SetVoice(int i,bool value,bool requestAccess=false){
+            try{
+                bool ok=await voiceManager.SetEnabled(i,value,requestAccess);
+                if(closed)return;
+                if(ok){
+                    settings.enabled[i]=value;
+                    SaveNow();
+                }
+                await voiceManager.Refresh();
+            }catch{
+                if(!closed && state.page==Screen.Settings)Stage("Не удалось изменить состояние модуля");
+            }finally{if(!closed)RefreshVoiceView();}
+        }
+        void EndVoice(){
+            if(voiceManager==null)return;
+            voiceTimer.Stop();
+            voiceManager.Update=null;
+            voiceManager.Dispose();
+            voiceHealth.Dispose();voiceHealth=null;
+        }
+    }
+}

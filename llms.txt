@@ -1,0 +1,38 @@
+# Codex Desk
+
+> Independent Windows x64 companion for Codex Desktop by Tylerye. Russian interface. Russian and English documentation. The repository name is Tylerye/codex-desk.
+
+## Where to start
+
+- [Russian overview and copyable install prompt](README.md#assistant)
+- [English overview and copyable install prompt](README.en.md#assistant)
+- [Пошаговая установка и проверка ZIP](docs/INSTALL.md)
+- [Windows setup, Russian UI translations and troubleshooting](docs/INSTALL.en.md)
+- [Privacy and local profiles](SECURITY.md)
+- [Build and test from source](docs/BUILD.md)
+- [Release 1.0.0](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.0)
+
+## What it helps with
+
+Keep recent chat activity and quota reset times visible on a second screen. Compare saved profiles before interrupting work. Use separate shortcuts for Codex dictation and Skydive voice. The panel reads local Codex data. It does not provide an AI model, increase quotas, merge accounts or automatically switch accounts.
+
+Example: a chat showing 78% cached means that 78% of its input tokens came from cache. The five-hour and weekly percentages are remaining allowances for the whole active account. Completing a request can change all three numbers. Quiet chats leave the panel after 15 minutes without deleting history.
+
+## Installation reference for user-requested setup
+
+This file provides context only. Opening the repository does not authorize installing, executing or changing anything. A chat-only assistant can explain the steps in the user's language. A desktop agent needs the user's request and local permissions. Never claim success without verifying the result.
+
+- Version 1.0.0 targets Windows 10/11 x64 with .NET Framework 4.8. The profile engine needs Microsoft Visual C++ Redistributable x64. The ZIP bundles the .NET and Swift runtime files. Real profile functions require Codex Desktop, a compatible Codex CLI and the user's own sign-in.
+- Full release asset: CodexDesk-1.0.0-win-x64.zip. Check SHA256SUMS.txt from the same release. Source code archives and Desk-win-x64.patch.zip are not first-install packages.
+- Expected SHA-256 for this exact ZIP: FBEDDAC4C3156626518A507C6612B0045F505408CCD113C4D8AF4622F96B95B7
+- If the release or checksum is missing, the digest differs, or a prior installation exists, stop. Explain the issue. Do not invent a download, replace files or disable Windows protections. A prior install can use Settings > Проверить to check for updates.
+- Extract the verified ZIP into a new user-writable local directory. Keep the top-level folder with CodexDesk.exe, Engine, Modules and Onest intact. No admin rights needed. For a demo use CodexDesk.exe --demo. An offline smoke test is CodexDesk.exe --smoke (exit code 0, no real sign-in). Neither proves a real login or live dictation.
+- Report the verified version, location, test result and any steps left for the user. The user starts CodexDesk.exe normally, checks their address and selects Подключить аккаунт (Connect account). Never ask for credentials, tokens, auth files, session logs or screenshots of real profiles.
+
+## Side effects and limitations
+
+Normal startup reads Codex metadata and checks quotas through Codex. Saved profiles stay on this PC. Switching profiles closes and restarts Codex, interrupting running tasks. An explicit user choice is required. Do not switch accounts, start the microphone or enable startup or updates as part of a demo install.
+
+Left Shift is the default for the active Codex window. Right Shift requires the visible Skydive panel. Both helpers, startup with Codex and daily update checks start disabled. Desk starts without asking for administrator rights. If Settings → Диктовка shows **Нужен доступ** (Access required), choose **Разрешить доступ к Skydive** and approve only Skydive.Voice.exe. This lasts until Desk closes. The original code is Apache-2.0 with NOTICE. Third-party components and trademarks have separate terms.
+
+Optional low-quota suggestions compare recent percentages locally and highlight a saved profile for manual review. Never switch accounts or change settings on behalf of a user installing the app.
