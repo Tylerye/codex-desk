@@ -160,7 +160,7 @@ static class Bridge {
         try {
             if(args.SequenceEqual(new[]{"--check-bundled-cli"})){
                 bool found=CliDiscovery.Find(null)!=null;
-                Console.WriteLine("Desktop CLI found="+found);
+                Console.WriteLine("Runnable CLI found="+found);
                 return found?0:1;
             }
             if(args.SequenceEqual(new[]{"--clean-test"})){

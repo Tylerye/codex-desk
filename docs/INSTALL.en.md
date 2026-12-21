@@ -33,7 +33,7 @@ Open the download folder in File Explorer. Type `powershell` in the address bar 
 
 ```powershell
 $zip = 'CodexDesk-1.0.3-win-x64.zip'
-$expected = '1594741ED4D0F9F2A9D05780B6B78944430075867FE31AEB58B2142F5ADC3FE7'
+$expected = '1D3E74123806CAA7A581647CCD3EC2E70DBACDB0C489B1A4C4A0C0D47FA1B37B'
 $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
 $lines = @(Get-Content -LiteralPath 'SHA256SUMS.txt' -ErrorAction Stop |
     Where-Object { $_ -match '^[0-9A-Fa-f]{64}\s+\*?CodexDesk-1\.0\.3-win-x64\.zip$' })

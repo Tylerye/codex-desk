@@ -27,7 +27,7 @@ If you cannot access my PC, walk me through the steps.
 Otherwise, check compatibility and look for an existing installation.
 From release v1.0.3, download only CodexDesk-1.0.3-win-x64.zip
 and SHA256SUMS.txt. Check the ZIP's SHA-256 against the list and the line below.
-1594741ED4D0F9F2A9D05780B6B78944430075867FE31AEB58B2142F5ADC3FE7
+1D3E74123806CAA7A581647CCD3EC2E70DBACDB0C489B1A4C4A0C0D47FA1B37B
 If the release is missing, the hashes differ or Desk is already
 installed, stop and explain my options. Never overwrite files.
 

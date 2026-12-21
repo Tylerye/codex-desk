@@ -33,27 +33,64 @@ internal static class CliDiscovery {
             }
         }finally{Marshal.FreeHGlobal(buffer);}
     }
-    internal static string? Resolve(string? configured,IEnumerable<string> roots,Func<string,bool> exists){
-        var value=configured?.Trim();
-        if(!string.IsNullOrEmpty(value)){
-            if(!Path.IsPathFullyQualified(value))return value;
-            if(exists(value))return value;
+    // A visible WindowsApps file can still deny process creation. Prefer the
+    // per-user CLI installed by Desktop. Do not launch the GUI as a probe.
+    static IEnumerable<string> Candidates(string? configured,string local,string path,IEnumerable<string> roots){
+        string? value=configured?.Trim().Trim('"');
+        if(!string.IsNullOrWhiteSpace(value) && Path.IsPathFullyQualified(value))yield return value;
+        var bin=Path.Combine(local,"OpenAI","Codex","bin");
+        string[] versions=[];
+        try{
+            if(Directory.Exists(bin))versions=Directory.GetDirectories(bin)
+                .OrderByDescending(Directory.GetLastWriteTimeUtc).Take(8).ToArray();
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        foreach(var dir in versions)yield return Path.Combine(dir,"codex.exe");
+        yield return Path.Combine(bin,"codex.exe");
+        foreach(var root in roots)yield return Path.Combine(root,"app","resources","codex.exe");
+        foreach(var folder in new[]{@"Programs\Codex",@"OpenAI\Codex"})
+            yield return Path.Combine(local,folder,"resources","codex.exe");
+        foreach(var item in path.Split(';')){
+            var dir=item.Trim().Trim('"');
+            if(Path.IsPathFullyQualified(dir) && !dir.StartsWith(@"\\",StringComparison.Ordinal))
+                yield return Path.Combine(dir,"codex.exe");
         }
-        foreach(var root in roots){
-            string cli=Path.Combine(root,"app","resources","codex.exe");
-            if(exists(cli))return cli;
-        }
-        return null; // Keep native PATH and local bin discovery.
     }
+    static bool Runnable(string file){
+        if(!file.EndsWith(".exe",StringComparison.OrdinalIgnoreCase) || !File.Exists(file) ||
+            (File.Exists(Path.Combine(Path.GetDirectoryName(file)!,"resources","app.asar")) &&
+             Path.GetFileName(file).Equals("codex.exe",StringComparison.OrdinalIgnoreCase)))return false;
+        try{
+            var info=new System.Diagnostics.ProcessStartInfo(file,"--version"){
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
+                RedirectStandardInput=true,WorkingDirectory=AppContext.BaseDirectory
+            };
+            using var child=System.Diagnostics.Process.Start(info)!;
+            child.StandardInput.Close();
+            var output=child.StandardOutput.ReadLineAsync();
+            var errors=child.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            if(!child.WaitForExit(2500)){child.Kill();return false;}
+            return child.ExitCode==0 && output.Wait(300) && output.Result?.StartsWith("codex-cli ",StringComparison.Ordinal)==true;
+        }catch{return false;}
+    }
+    static string? Select(IEnumerable<string> files,Func<string,bool> check)=>
+        files.Distinct(StringComparer.OrdinalIgnoreCase).FirstOrDefault(check);
     internal static string? Find(string? configured){
-        try{return Resolve(configured,Roots(),File.Exists);}
-        catch{return configured;}
+        try{
+            string[] roots;
+            try{roots=Roots().ToArray();}catch{roots=[];}
+            return Select(Candidates(configured,Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetEnvironmentVariable("PATH")??"",roots),Runnable);
+        }catch{return null;}
     }
     internal static bool Test(){
         string root=@"C:\Test Folder\Package",cli=Path.Combine(root,"app","resources","codex.exe");
         string custom=@"D:\Tools\codex.exe";
-        return Resolve(null,[root],p=>p==cli)==cli && Resolve(custom,[root],p=>true)==custom &&
-            Resolve(custom,[root],p=>p==cli)==cli && Resolve(null,[root],p=>false)==null &&
-            Resolve(null,[root],p=>p==Path.Combine(root,"app","Codex.exe"))==null;
+        var local=Path.Combine(root,"local");
+        var bin=Path.Combine(local,"OpenAI","Codex","bin","codex.exe");
+        var list=Candidates(custom,local,@"D:\Other",[root]).ToArray();
+        return Select(list,p=>p==cli)==cli && Select(list,p=>true)==custom &&
+            Select(list,p=>p==cli || p==bin)==bin && Select(list,p=>false)==null &&
+            Select(list,p=>p==@"D:\Other\codex.exe")==@"D:\Other\codex.exe" &&
+            Select(list,p=>p==Path.Combine(root,"app","Codex.exe"))==null;
     }
 }
