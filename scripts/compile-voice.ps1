@@ -9,7 +9,7 @@ if(Test-Path -LiteralPath $modules){throw 'Choose a clean directory for the modu
 foreach($name in 'Codex','Skydive'){
     $references=@("/lib:$net\WPF",'/r:WindowsBase.dll','/r:UIAutomationClient.dll','/r:UIAutomationTypes.dll')
     $binary=Join-Path $modules "$name.Voice.exe"
-    & "$net\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ /warnaserror+ "/win32icon:$root\assets\Desk.ico" "/out:$binary" @references "$root\src\ClientWindow.cs" "$root\src\VoiceKeys.cs" "$root\src\Voice\Host.cs" "$root\src\Voice\$name.cs" "$root\src\Version.cs"
+    & "$net\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ /warnaserror+ "/win32icon:$root\assets\Desk.ico" "/out:$binary" @references "$root\src\ClientWindow.cs" "$root\src\VoiceKeys.cs" "$root\src\SkyAccess.cs" "$root\src\Voice\Host.cs" "$root\src\Voice\$name.cs" "$root\src\Version.cs"
     if($LASTEXITCODE){throw "Cannot build $name.Voice"}
     & $binary --self-test | Out-Null
     if($LASTEXITCODE){throw "Self-test failed: $name.Voice ($LASTEXITCODE)"}

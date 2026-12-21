@@ -82,7 +82,7 @@ namespace HarnessPanel {
         }
         async void StartVoice(){
             if(settings.enabled[0])await SetVoice(0,true);
-            // Auto-resume never elevates. Only the settings control can request permission.
+            // Resume can reuse a configured task. Only the settings control can show UAC.
             if(!closed && settings.enabled[1])await SetVoice(1,true);
         }
         async void VoiceChange(int i,bool value){

@@ -13,24 +13,26 @@ using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 namespace HarnessPanel {
-    // One local, user-only connection per helper. Only Desk knows the random pipe
-    // name before launch. Both peers also check the process at the other end.
+    // Direct launches use random pipe names. The fixed task uses a user/session
+    // endpoint with mutual process checks and a pinned Desk executable.
     internal sealed class VoiceLink:IDisposable {
         [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetNamedPipeClientProcessId(SafePipeHandle h,out uint pid);
         readonly NamedPipeServerStream pipe;
         readonly object service=new object();
         internal Action Ended;
         readonly string address;
-        readonly bool fixture;
+        readonly bool fixture,managed;
         readonly int index;
         Process child;
         volatile bool closed;
         internal bool Active {get{return !closed && child!=null && pipe.IsConnected;}}
         internal int Id {get{return child==null?0:child.Id;}}
-        internal VoiceLink(int i,bool test=false){
-            index=i;fixture=test;
-            address=Guid.NewGuid().ToString("N");
-            var user=WindowsIdentity.GetCurrent().User;
+        internal VoiceLink(int i,bool test=false,bool useTask=false){
+            if(useTask && (i!=1 || test))throw new InvalidOperationException();
+            index=i;fixture=test;managed=useTask;
+            address=managed?SkyAccess.Endpoint:Guid.NewGuid().ToString("N");
+            SecurityIdentifier user;
+            using(var identity=WindowsIdentity.GetCurrent())user=identity.User;
             var acl=new PipeSecurity();
             acl.SetAccessRuleProtection(true,false);
             acl.AddAccessRule(new PipeAccessRule(user,PipeAccessRights.FullControl,AccessControlType.Allow));
@@ -74,28 +76,78 @@ namespace HarnessPanel {
             if(explicitConsent)start.Verb="runas";
             return start;
         }
+        // A retiring task can briefly outlive the previous Desk connection.
+        // The scheduler ignores new instances until the old one has exited.
+        internal static bool ReadyForLaunch(Func<int> state,Action<int> delay){
+            const int queued=2,ready=3,running=4;
+            for(int attempt=0;;attempt++){
+                int value=state();
+                if(value==ready)return true;
+                if((value!=running && value!=queued) || attempt>=20)return false;
+                delay(100);
+            }
+        }
+        static void StartTask(){
+            DeskPaths.RejectLinks(SkyAccess.Folder);
+            if(!SkyAccess.Approved(typeof(VoiceLink).Assembly.Location) ||
+                SkyAccess.Hash(SkyAccess.Helper)!=VoiceHashes.Values[1])throw new InvalidDataException();
+            dynamic scheduler=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service",true));
+            scheduler.Connect();
+            dynamic task=scheduler.GetFolder(@"\").GetTask(SkyAccess.TaskName);
+            dynamic definition=task.Definition;
+            dynamic actions=definition.Actions;
+            if(actions.Count!=1 || actions[1].Type!=0 || !SkyAccess.Same(actions[1].Path,SkyAccess.Helper)
+                || actions[1].Arguments!="--managed" || !SkyAccess.Same(actions[1].WorkingDirectory,SkyAccess.Folder)
+                || definition.Triggers.Count!=0 || definition.Principal.LogonType!=3 || definition.Principal.RunLevel!=1)
+                throw new InvalidDataException();
+            if(!ReadyForLaunch(()=>(int)task.State,Thread.Sleep))throw new IOException();
+            using(var self=Process.GetCurrentProcess())task.RunEx(null,4,self.SessionId,null);
+        }
+        internal static VoiceLink Connect(int i,VoiceKey binding,bool explicitConsent){
+            if(i==1 && !explicitConsent && File.Exists(SkyAccess.Helper)){
+                VoiceLink secured=null;
+                try{
+                    secured=new VoiceLink(i,false,true);
+                    secured.Start(binding);
+                    return secured;
+                }catch{
+                    // Missing, outdated or unavailable grant: keep the normal
+                    // listener and the existing manual permission button.
+                    if(secured!=null)secured.Dispose();
+                }
+            }
+            var link=new VoiceLink(i);
+            try{link.Start(binding,explicitConsent);return link;}
+            catch{link.Dispose();throw;}
+        }
         internal void Start(VoiceKey key,bool explicitConsent=false){
             if(!fixture && Legacy(index))throw new InvalidOperationException("external");
             int pid;using(var me=Process.GetCurrentProcess())pid=me.Id;
-            var start=LaunchInfo(index,fixture,explicitConsent,address,pid);
-            Admin=explicitConsent;
-            var connection=pipe.BeginWaitForConnection(null,null);
+            Admin=explicitConsent || managed;
             using(CheckedFile(index)){
                 if(closed)throw new ObjectDisposedException("link");
-                child=Process.Start(start);
-                if(child==null)throw new IOException();
+                var connection=pipe.BeginWaitForConnection(null,null);
+                if(managed)StartTask();
+                else{
+                    child=Process.Start(LaunchInfo(index,fixture,explicitConsent,address,pid));
+                    if(child==null)throw new IOException();
+                }
                 try{
                     int elapsed=0;
                     using(var wait=connection.AsyncWaitHandle){
                         while(!wait.WaitOne(100)){
                             if(closed || ++elapsed>=70)throw new TimeoutException();
-                            try{if(child.HasExited)throw new IOException();}catch(Win32Exception){}
+                            try{if(child!=null && child.HasExited)throw new IOException();}catch(Win32Exception){}
                         }
                         pipe.EndWaitForConnection(connection);
                     }
                     uint client;
-                    if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out client) || client!=child.Id || Read(4000)!=1)
-                        throw new IOException();
+                    if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out client))throw new IOException();
+                    if(managed){
+                        child=Process.GetProcessById((int)client);
+                        if(!SkyAccess.Same(SkyAccess.Image(child),SkyAccess.Helper))throw new IOException();
+                    }
+                    if(client!=child.Id || Read(4000)!=1)throw new IOException();
                     if(!Set(key))throw new IOException();
                     try{
                         child.Exited+=(o,e)=>{var handler=Ended;if(!closed && handler!=null)handler();};
@@ -188,8 +240,7 @@ namespace HarnessPanel {
                     if(disposed)return false;
                 }
                 var binding=Shortcuts.Binding(settings.keys[i]);
-                candidate=new VoiceLink(i);
-                await Task.Run(()=>candidate.Start(binding,elevated));
+                candidate=await Task.Run(()=>VoiceLink.Connect(i,binding,elevated));
                 if(disposed)return false;
                 links[i]=candidate;candidate=null;labels[i]="Работает";
                 var live=links[i];

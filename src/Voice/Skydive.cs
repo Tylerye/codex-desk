@@ -169,6 +169,13 @@ namespace HarnessPanel {
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
         [DllImport("kernel32.dll")] static extern bool ProcessIdToSessionId(uint pid,out uint session);
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h,uint flags,System.Text.StringBuilder path,ref int size);
+        static readonly string store=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "WindowsApps","OpenAI.Codex_");
+        static bool TrustedPanel(string path){
+            const string tail=@"__2p2nqsd0c76g0\app\resources\skydive\Skydive.exe";
+            return path.StartsWith(store,StringComparison.OrdinalIgnoreCase) && path.EndsWith(tail,StringComparison.OrdinalIgnoreCase)
+                && path.IndexOf('\\',store.Length)==path.Length-tail.Length+tail.IndexOf('\\');
+        }
         static bool IsSkydive(uint id){
          uint sid;
          if(!ProcessIdToSessionId(id,out sid)||sid!=(uint)sessionId)return false;
@@ -178,7 +185,7 @@ namespace HarnessPanel {
           int n=1024;
           var path=new System.Text.StringBuilder(n);
           return QueryFullProcessImageName(handle,0,path,ref n)&&
-           path.ToString().EndsWith(@"\Skydive.exe",StringComparison.OrdinalIgnoreCase);
+           (VoiceHost.Privileged?TrustedPanel(path.ToString()):path.ToString().EndsWith(@"\Skydive.exe",StringComparison.OrdinalIgnoreCase));
          }finally{CloseHandle(handle);}
         }
 
@@ -197,6 +204,9 @@ namespace HarnessPanel {
         static int sessionId;
         static bool SameSession(uint first,uint second){return first!=0&&first==second;}
         static int Tests(){
+         const string package=@"1.2.3.4_x64__2p2nqsd0c76g0\app\resources\skydive\Skydive.exe";
+         if(!TrustedPanel(store+package)||TrustedPanel(store+@"fake\"+package)||
+            TrustedPanel("other"+package)||TrustedPanel(store+package+".exe"))return 5;
          if(!NeedsAccess(8192,12288) || NeedsAccess(12288,12288) || NeedsAccess(8192,8192) ||
                NeedsAccess(12288,8192) || !NeedsAccess(8192,-1) || !NeedsAccess(-1,12288))return 4;
          if(Fresh(-1)||!Fresh(0)||!Fresh(450)||Fresh(451)||CanStart(219)||!CanStart(220)||

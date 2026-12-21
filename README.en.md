@@ -87,6 +87,8 @@ All screenshots use fictional accounts in demo mode. Demo mode doesn't start the
 
 Desk keeps saved profiles on this computer and reads chat metadata and counters from local Codex files. Keep profile files out of Git and cloud storage. They contain live credentials. Once connected, Desk checks quotas through Codex at launch and every three minutes. The selected voice app handles audio. Desk starts without asking for administrator rights. If Settings → Диктовка shows **Нужен доступ** (Access required), choose **Разрешить доступ к Skydive** and approve only Skydive.Voice.exe. This lasts until Desk closes. Both helpers exit with Desk. If startup with Codex is enabled, a single background process waits for the next Codex launch.
 
+When building from the current source, you can [grant Skydive access once](docs/BUILD.md#skydive) to avoid repeated Windows prompts after Desk restarts. The v1.0.0 release ZIP does not include this option.
+
 Startup with Codex, both voice modules and daily update checks are off by default. Installing a patch always requires confirmation.
 
 [Privacy and updates](docs/INSTALL.en.md#privacy) · [Build and test](docs/BUILD.md#english)

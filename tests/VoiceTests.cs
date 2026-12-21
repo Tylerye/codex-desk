@@ -24,6 +24,27 @@ namespace HarnessPanel {
                     Check(!normal.UseShellExecute && normal.Verb=="" && normal.CreateNoWindow,"never elevate at startup");
                 }
                 Check(VoiceLink.LaunchInfo(1,false,true,"test",1).Verb=="runas","grant access explicitly");
+                int elapsed=0;
+                Action<int> advance=ms=>elapsed+=ms;
+                Check(VoiceLink.ReadyForLaunch(()=>3,advance) && elapsed==0,"ready task starts immediately");
+                Check(!VoiceLink.ReadyForLaunch(()=>1,advance) && elapsed==0,"disabled task falls back immediately");
+                Check(VoiceLink.ReadyForLaunch(()=>elapsed==0?2:elapsed<300?4:3,advance) && elapsed==300,
+                      "restart waits for previous task to exit");
+                elapsed=0;
+                Check(!VoiceLink.ReadyForLaunch(()=>4,advance) && elapsed==2000,"busy task has a bounded wait");
+                string image=typeof(VoiceLink).Assembly.Location;
+                string hash=SkyAccess.Hash(image);
+                Check(SkyAccess.Approved(image,new[]{image,hash}),"pinned Desk");
+                Check(!SkyAccess.Approved(image,new[]{image,new string('0',64)}) &&
+                      !SkyAccess.Approved(image,new[]{image+".old",hash}) &&
+                      !SkyAccess.Approved(image,new string[0]),"reject stale grants");
+                using(var self=Process.GetCurrentProcess())Check(SkyAccess.Same(image,SkyAccess.Image(self)),"session image");
+                foreach(int i in new[]{0,1}){
+                    try{using(new VoiceLink(i,i==1,true))return 1;}
+                    catch(InvalidOperationException){Check(true,"no task for Codex or fixtures");}
+                    using(var p=Process.Start(new ProcessStartInfo(VoiceLink.FileFor(i),"--managed"){UseShellExecute=false}))
+                        Check(p.WaitForExit(3000) && p.ExitCode==15,"deny managed launch outside protected path");
+                }
                 int[] pids=new int[2];
                 using(var codex=new VoiceLink(0,true))
                 using(var sky=new VoiceLink(1,true)){

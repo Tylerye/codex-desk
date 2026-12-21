@@ -75,25 +75,28 @@ namespace HarnessPanel {
                 if(args.Length==1 && args[0]=="--self-test"){
                     VoiceKey.Validate();VoiceAction.Validate();return 0;
                 }
-                Guid id;int pid;
-                if(args.Length!=3 || (args[0]!="--desk" && args[0]!="--fixture")
-                    || !int.TryParse(args[1],out pid) || pid<=0 || !Guid.TryParseExact(args[2],"N",out id))return 2;
+                bool managed=args.Length==1 && args[0]=="--managed";
+                Guid id=Guid.Empty;int pid=0;
+                if(!managed && (args.Length!=3 || (args[0]!="--desk" && args[0]!="--fixture")
+                    || !int.TryParse(args[1],out pid) || pid<=0 || !Guid.TryParseExact(args[2],"N",out id)))return 2;
                 bool fixture=args[0]=="--fixture";
-                DeskPid=pid;
-                using(var panel=Process.GetProcessById(pid))
-                using(var me=Process.GetCurrentProcess()){
-                    var expected=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\CodexDesk.exe"));
-                    if(panel.SessionId!=me.SessionId || !expected.Equals(panel.MainModule.FileName,StringComparison.OrdinalIgnoreCase))return 3;
-                    if(!fixture){
-                        using(var identity=WindowsIdentity.GetCurrent())
-                            Privileged=new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-                        if(Privileged && !VoiceAction.CanElevate)return 15;
-                    }
-                    using(var pipe=new NamedPipeClientStream(".","CodexDesk.Voice."+id.ToString("N"),PipeDirection.InOut,
-                        PipeOptions.None,TokenImpersonationLevel.Identification)){
-                        pipe.Connect(5000);
-                        uint server;
-                        if(!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out server) || server!=(uint)pid || panel.HasExited)return 4;
+                if(!fixture){
+                    using(var identity=WindowsIdentity.GetCurrent())
+                        Privileged=new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+                    if(Privileged && !VoiceAction.CanElevate)return 15;
+                }
+                if(managed && (!Privileged || !SkyAccess.Same(typeof(VoiceHost).Assembly.Location,SkyAccess.Helper)))return 15;
+                string address=managed?SkyAccess.Endpoint:id.ToString("N");
+                using(var pipe=new NamedPipeClientStream(".","CodexDesk.Voice."+address,PipeDirection.InOut,
+                    PipeOptions.None,TokenImpersonationLevel.Identification)){
+                    pipe.Connect(5000);
+                    uint server;
+                    if(!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out server) || (!managed && server!=(uint)pid))return 4;
+                    DeskPid=(int)server;
+                    using(var panel=Process.GetProcessById(DeskPid)){
+                        var image=SkyAccess.Image(panel);
+                        var expected=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\CodexDesk.exe"));
+                        if(panel.HasExited || !(managed?SkyAccess.Approved(image):SkyAccess.Same(image,expected)))return 3;
                         bool first;
                         string name=fixture?@"Local\CodexDesk.Voice.Fixture."+id.ToString("N"):VoiceAction.Gate;
                         using(var guard=new Mutex(true,name,out first)){

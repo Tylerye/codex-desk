@@ -44,3 +44,39 @@ The build uses a fresh output folder. Pass -Output to build.ps1 and the same dir
 Use --demo for sample profiles, --preview in a new empty folder for screenshots, and --smoke for a short offline startup test. The --voice-test fixture does not install keyboard handlers or access a microphone. The -SkipUI switch excludes window tests on headless systems. Real sign-in and voice behavior require separate manual testing.
 
 Run scripts/check-source.ps1 -Index before committing. A public release needs a review of the package, third-party notices, trademarks and all screenshots. Never package a live installation or a signing key.
+
+## Skydive
+
+**Только для сборки из текущих исходников.** Архив релиза v1.0.0 не поддерживает этот режим. Если после перезапуска Desk снова нужен доступ, можно один раз разрешить запуск защищенной копии Skydive.Voice для своей учетной записи Windows. При обычной установке эта задача не создается. На компьютере с несколькими пользователями каждый настраивает доступ отдельно. Требуется учетная запись с правом повышения до администратора.
+
+Закрой Desk. В обычном PowerShell из корня исходников укажи каталог установленной программы и каталог своей проверенной сборки. Не вычисляй эталонные хеши по неизвестной установке. Выполни проверку и сверь параметры до подтверждения Windows.
+
+~~~powershell
+$desk = Read-Host 'Installed Desk directory'
+$build = Read-Host 'Verified build directory'
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$script = (Resolve-Path .\scripts\skydive-access.ps1).Path
+$deskHash = (Get-FileHash -LiteralPath "$build\CodexDesk.exe").Hash
+$voiceHash = (Get-FileHash -LiteralPath "$build\Modules\Skydive.Voice.exe").Hash
+$ps = "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe"
+& $ps -NoProfile -File $script -Mode Check -DeskRoot $desk -DeskHash $deskHash -VoiceHash $voiceHash
+if ($LASTEXITCODE) { throw 'Check failed' }
+~~~
+
+После проверки запусти установку из того же окна. Подтверди запрос Windows PowerShell под тем же пользователем.
+
+~~~powershell
+$options = @('-NoProfile','-File',('"'+$script+'"'),'-Mode','Install','-DeskRoot',('"'+$desk+'"'),'-DeskHash',$deskHash,'-VoiceHash',$voiceHash,'-ExpectedSid',$sid)
+$setup = Start-Process -FilePath $ps -ArgumentList $options -WindowStyle Hidden -Verb RunAs -Wait -PassThru
+if ($setup.ExitCode) { throw 'Installation failed' }
+~~~
+
+Задача «Codex Desk Skydive» с идентификатором пользователя запускается по запросу. Расписания и сохраненного пароля нет. Папка в Program Files содержит модуль и файл desk.pin с путем и SHA-256 Desk. При отключении диктовки Skydive или закрытии Desk модуль завершается. Проверь правый Shift на открытой панели до и после перезапуска Desk.
+
+**Отзыв доступа.** Закрой Desk. В Windows PowerShell x64 с правами администратора из корня исходников выполни команду ниже. Она удаляет задачу и ее файлы. Перед заменой или переносом сборки отзови доступ. Если хеши или путь изменились, Desk перейдет в обычный режим.
+
+~~~powershell
+.\scripts\skydive-access.ps1 -Mode Remove
+~~~
+
+**English.** Build from the current source first. The v1.0.0 release ZIP lacks this feature. This optional local setup grants persistent permission for one protected Skydive helper. Close Desk, run the first block from the source root with a trusted build, then run the second in the same shell and approve Windows PowerShell once. Only the helper runs elevated. The on-demand task has no triggers or stored password. Restart Desk and test Right Shift with the Skydive panel open. To revoke access or before replacing or moving the build, close Desk and run the last command in elevated x64 Windows PowerShell as the same user. Changed paths or hashes cause Desk to fall back to regular access.
