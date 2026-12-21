@@ -53,9 +53,18 @@ partial class Pulse {
         SetText(b,bottom?"В начало ↑":"Еще "+Math.Max(1,n-to)+" ↓");
         Hint(b,bottom?"К первому аккаунту":"Показать следующие аккаунты");
         listNote.Text=state.manage?"Выбери профиль для удаления":
-            state.notice??("Всего аккаунтов "+n+(compact?"":"  ·  Обновление каждые 3 мин"));
+            state.notice??("Всего аккаунтов "+n+(compact?"":"   Обновление каждые 3 мин"));
         listNote.Foreground=art.B(state.manage?Danger:art.tone);
         Hint(listNote,listNote.Text);
+        if(controls.ContainsKey("support")){
+            var support=controls["support"];
+            var show=!state.manage && quotaProblem!=null && state.working==Operation.None;
+            support.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+            if(show){
+                var text=(TextBlock)support.Content;
+                text.Text=quotaProblem+"\nНаписать @Tylerye в Telegram";
+            }
+        }
     }
     void NextProfiles(){
         var s=accountScroll;
@@ -83,7 +92,7 @@ partial class Pulse {
         string caption=item.plan??"Тариф неизвестен";
         if(item.subscription!=null)caption=(item.plan??"Подписка")+" до "+item.subscription;
         var tariff=Put(bottom,Txt(caption,11.5,art.tone));
-        Hint(tariff,"По данным последнего входа · "+caption);
+        Hint(tariff,"По данным последнего входа  "+caption);
         Put(bottom,Txt("Сбросов "+(item.credits.HasValue?item.credits.ToString():"—"),11.5,art.tone),1);
         return Space(Stack(Space(head,0,0,0,3),item.plan=="Pro" && !item.five.HasValue && item.week.HasValue ? (FrameworkElement)Space(Txt("Только недельный лимит",11.5,art.dim),0,4,0,4) : UsageLine("5 ч",item.five,item.fiveReset),UsageLine("7 д",item.week,item.weekReset),
             Space(bottom,0,3)),13,0,13);
@@ -106,7 +115,7 @@ partial class Pulse {
             var mark=Space(art.Icon(glyph,17,state.manage?Danger:art.tone),0,0,7);mark.Tag=glyph;
             group.Children.Insert(0,mark);
         }
-        SetText(controls["sync"],state.working==Operation.Refresh?"Обновляю…":"Обновить");
+        SetText(controls["sync"],state.working==Operation.Refresh?"Обновляю":"Обновить");
         foreach(var slot in state.profiles.slots){
             Button b;if(!cards.TryGetValue(slot.id,out b))continue;
             b.IsEnabled=allowed&&!slot.active;
@@ -122,7 +131,7 @@ partial class Pulse {
             string label=slot.active?"Текущий":suggestion?"Подсказка":deleting?"Удалить":(slot.stale?"≈ ":"")+slot.age;
             badges[slot.id].Text=label;
             badges[slot.id].Foreground=art.B(deleting?Danger:slot.active?art.ink:art.tone);
-            string info=slot.email+" · "+label+(slot.stale?" · Сохраненный замер":"");
+            string info=slot.email+"  "+label+(slot.stale?"  Сохраненный замер":"");
             Hint(b,info);AutomationProperties.SetName(b,info);
         }
         UpdateRange();
@@ -142,6 +151,7 @@ partial class Pulse {
         columnCount=panelWidth>570 && state.profiles.slots.Length>=4?2:1;
         var add=ActionButton("add","Добавить",()=>{
             if(state.Current==null || state.working!=Operation.None)return;
+            copyLogin=false;
             state.source=state.Current.id;state.target=null;state.pending=Operation.Add;state.page=Screen.Confirm;state.notice=null;Draw("cancel");
         },"plus");
         var manage=ActionButton("manage","Удаление",ToggleManage,"trash");
@@ -169,6 +179,10 @@ partial class Pulse {
         sync.Padding=new Thickness(12,0,12,0);
         if(compact)foot.Child=Space(Stack(footer,Space(listNote,2,5,0,0)),0,5);
         else {Put(footer,Space(listNote,9,0,5),1);foot.Child=Space(footer,0,6);}
+        var support=Support();support.Height=double.NaN;
+        var details=(TextBlock)support.Content;details.TextWrapping=TextWrapping.Wrap;details.TextAlignment=TextAlignment.Center;
+        var content=foot.Child;foot.Child=null;
+        foot.Child=Stack(content, support);
         UpdateActions();
         return Stack(Space(Pair(add,manage),0,0,0,12),accountScroll);
     }
@@ -211,13 +225,14 @@ partial class Pulse {
         var body=Stack(Space(Para(title,compact?20:22,null,600),0,14,0,12));
         if(failure){
             body.Children.Add(Para(state.error,14,art.tone));
+            body.Children.Add(Support());
             if(!String.IsNullOrEmpty(address))body.Children.Add(Space(Para(address,15,null,600),0,7));
             if(state.identity.Connected && state.Current!=null)
                 body.Children.Add(Space(Glass(Stack(Para(state.identity.active==state.source?"Текущий аккаунт не изменился":"Текущий аккаунт",12,art.tone),
                     Para(state.Current.email,15,null,600)),16,11),0,14));
         }else if(add){
-            body.Children.Add(Para(demo?"Добавится демопрофиль\nБраузер не откроется":
-                "Войди в аккаунт через браузер\nТекущий профиль останется активным",14,art.tone));
+            body.Children.Add(Para(demo && !snapshotMode?"Добавится демопрофиль\nБраузер не откроется":
+                "Для другого профиля браузера скопируй ссылку и открой ее на этом ПК\nНикому ее не отправляй",14,art.tone));
         }else{
             if(!remove){
                 body.Children.Add(Para(old==null?"":old.email,15,art.tone));
@@ -236,13 +251,18 @@ partial class Pulse {
                 state.page=Screen.Confirm;state.notice=null;Draw("cancel");
             },null,true)):cancel,0,20));
         }else{
-            Button confirm=ActionButton("confirm",add?"Добавить":remove?"Удалить":"Сменить",()=>Begin(state.pending),null,true);
+            Button confirm=ActionButton("confirm",add?"Открыть браузер":remove?"Удалить":"Сменить",()=>{copyLogin=false;Begin(state.pending);},null,true);
             // A double click on a card must never accept the dialog appearing under it.
             confirm.PreviewMouseLeftButtonDown+=(o,e)=>{if(e.ClickCount>1)e.Handled=true;};
             confirm.PreviewKeyDown+=(o,e)=>{if(e.IsRepeat)e.Handled=true;};
             confirm.IsEnabled=state.working==Operation.None;
             cancel.IsEnabled=confirm.IsEnabled || add;
-            body.Children.Add(Space(Pair(cancel,confirm),0,20));
+            if(add){
+                var copy=ActionButton("copyLogin","Скопировать ссылку входа",()=>{copyLogin=true;Begin(Operation.Add);});
+                copy.PreviewMouseLeftButtonDown+=(o,e)=>{if(e.ClickCount>1)e.Handled=true;};
+                copy.IsEnabled=confirm.IsEnabled;
+                body.Children.Add(Space(Stack(confirm,Space(copy,0,8,0,8),cancel),0,16));
+            }else body.Children.Add(Space(Pair(cancel,confirm),0,20));
         }
         return Space(body,6,0,6,6);
     }

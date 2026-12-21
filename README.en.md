@@ -5,7 +5,7 @@
 ![Codex Desk — chats, usage limits and dictation in one Windows panel](docs/images/cover-en.png)
 
 <p align="center">
-  <a href="https://github.com/Tylerye/codex-desk/releases/tag/v1.0.2"><strong>Download for Windows x64</strong></a> &nbsp; · &nbsp; v1.0.2 &nbsp; · &nbsp; ZIP, 58.3 MiB &nbsp; · &nbsp; <a href="LICENSE">Apache-2.0</a>
+  <a href="https://github.com/Tylerye/codex-desk/releases/tag/v1.0.3"><strong>Download for Windows x64</strong></a> &nbsp; · &nbsp; v1.0.3 &nbsp; · &nbsp; ZIP, 58.3 MiB &nbsp; · &nbsp; <a href="LICENSE">Apache-2.0</a>
 </p>
 
 **Codex Desk** is an independent companion for Codex Desktop. Pin it above your editor or put it on a second monitor. You can see which chats are running, how many input tokens the last request used and when your account limits reset.
@@ -18,16 +18,16 @@ In the screenshot, **78%** of the input tokens came from cache. The bars underne
 Copy the whole block into **Codex, Claude, Grok, Gemini** or another assistant. A desktop agent with permission to work on your PC can set up Desk in demo mode. A chat-only assistant can guide you through it. [Project notes for assistants](llms.txt)
 
 ```text
-Help me install Codex Desk 1.0.2 on Windows x64.
+Help me install Codex Desk 1.0.3 on Windows x64.
 Source: https://github.com/Tylerye/codex-desk
 Read README.en.md and llms.txt. Give one example of when the
 panel is useful and explain its limitations.
 
 If you cannot access my PC, walk me through the steps.
 Otherwise, check compatibility and look for an existing installation.
-From release v1.0.2, download only CodexDesk-1.0.2-win-x64.zip
+From release v1.0.3, download only CodexDesk-1.0.3-win-x64.zip
 and SHA256SUMS.txt. Check the ZIP's SHA-256 against the list and the line below.
-822E138880D55300567EDB09E89300AABE49AAE876E517FA605B3C4AF989981C
+1594741ED4D0F9F2A9D05780B6B78944430075867FE31AEB58B2142F5ADC3FE7
 If the release is missing, the hashes differ or Desk is already
 installed, stop and explain my options. Never overwrite files.
 
@@ -40,7 +40,7 @@ version and verification result. Tell me how to connect my account myself.
 ## Install manually
 
 1. Use Windows 10 or 11 x64. You'll need Codex Desktop and the [Visual C++ Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) to manage profiles. **The app UI is in Russian.** The [English guide](docs/INSTALL.en.md) translates the controls.
-2. From [release 1.0.2](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.2), download `CodexDesk-1.0.2-win-x64.zip` and `SHA256SUMS.txt`. If the release isn't available yet, wait for it. The source archive and update patch won't work for a first install.
+2. From [release 1.0.3](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.3), download `CodexDesk-1.0.3-win-x64.zip` and `SHA256SUMS.txt`. If the release isn't available yet, wait for it. The source archive and update patch won't work for a first install.
 3. [Verify the SHA-256 hash](docs/INSTALL.en.md#verify), extract the entire folder and run `CodexDesk.exe` as a regular user. To try Desk without signing in, open PowerShell in the app folder and run `.\CodexDesk.exe --demo`.
 4. Sign in to Codex Desktop. Start Desk normally, check the address and click **Подключить аккаунт** (Connect account).
 
@@ -54,6 +54,8 @@ Compare remaining allowances, reset times and the age of each reading. Desk chec
 [![Account list with five-hour and weekly allowances](docs/images/accounts.png)](docs/images/accounts.png)
 
 > **Save your work before switching accounts.** Once you confirm, Desk restarts Codex and interrupts running tasks. New accounts sign in through your browser.
+
+For a different browser profile, choose **Аккаунты Codex → Добавить → Скопировать ссылку входа** (Copy sign-in link). Paste it into the desired browser profile on the same PC. Keep Desk open until you see **Профиль сохранен** (Profile saved). Use one fresh link per account and never share it.
 
 ## Low quota suggestions
 

@@ -210,7 +210,7 @@ namespace HarnessPanel {
             settings=prefs;
             for(int i=0;i<2;i++){
                 if(VoiceLink.Legacy(i))labels[i]="Внешний модуль";
-                else if(prefs.enabled[i])labels[i]="Запуск…";
+                else if(prefs.enabled[i])labels[i]="Запуск";
             }
         }
         void Changed(){if(!disposed && Update!=null)Update();}
@@ -224,7 +224,7 @@ namespace HarnessPanel {
             if(requestAccess && !elevated)return false;
             if(on && Active(i) && !elevated)return true;
             if(i==1)NeedsPermission=false;
-            busy[i]=true;labels[i]=on?"Запуск…":"Отключение…";Changed();
+            busy[i]=true;labels[i]=on?"Запуск":"Отключение";Changed();
             VoiceLink candidate=null;
             try{
                 if(!on){
@@ -292,7 +292,7 @@ namespace HarnessPanel {
                     else if(status==11)label="Готов к запуску";
                     else if(status==12)label="Микрофон включен";
                     else if(status==13)label="Микрофон выключен";
-                    else if(status==14)label="Ищу кнопку…";
+                    else if(status==14)label="Ищу кнопку";
                     else if(status==16)label="Панель свернута";
                 }
                 if(labels[i]!=label){labels[i]=label;Changed();}

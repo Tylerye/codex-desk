@@ -20,7 +20,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
     public AccountSnapshot State { get; private set; } = AccountSnapshot.Empty;
     public event Action? Changed;
 
-    public CoreClient(string hostPath, string dataPath, string? activeHome = null)
+    public CoreClient(string hostPath, string dataPath, string? activeHome = null, bool discoverCli = false)
     {
         context = SynchronizationContext.Current ?? new SynchronizationContext();
         var start = new ProcessStartInfo(hostPath) {
@@ -31,6 +31,11 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         };
         start.Environment["CODEX_SWITCHER_DATA_HOME"] = dataPath;
         if (activeHome != null) start.Environment["CODEX_HOME"] = activeHome;
+        if(discoverCli){
+            string? cli=CliDiscovery.Find(Environment.GetEnvironmentVariable("CODEX_CLI_PATH"));
+            if(cli==null)start.Environment.Remove("CODEX_CLI_PATH");
+            else start.Environment["CODEX_CLI_PATH"]=cli;
+        }
         start.Environment["PATH"] = Path.GetDirectoryName(hostPath) + ";" + Environment.GetEnvironmentVariable("PATH");
         Guard.Prepare(start);
         process = Process.Start(start) ?? throw new IOException("The shared account core could not start.");

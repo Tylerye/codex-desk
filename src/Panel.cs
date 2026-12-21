@@ -28,6 +28,8 @@ partial class Pulse:Window {
     CancellationTokenSource cancelLogin;
     Source.Reader reader=new Source.Reader();
     internal string lastSummary;
+    internal string quotaProblem;
+    bool copyLogin;
     internal Pulse(bool simulation,string scenario="",bool capture=false,bool auto=true,bool persist=false){
         demo=simulation;snapshotMode=capture;automatic=auto&&!simulation;
         settingsPath=persist?DeskSettings.FileName(demo):null;
@@ -66,7 +68,7 @@ partial class Pulse:Window {
             if(state.working!=Operation.None){
                 closing=true;e.Cancel=true;
                 if(cancelLogin!=null)cancelLogin.Cancel();
-                Stage("Завершаю операцию…");return;
+                Stage("Завершаю операцию");return;
             }
             releaseTimer.Stop();
             if(updateRequest!=null)updateRequest.Cancel();
@@ -140,7 +142,7 @@ partial class Pulse:Window {
     }
     internal void History(bool forward){
         if(changingKeys)return;
-        if(state.Locked){if(cancelLogin!=null && !forward){cancelLogin.Cancel();Stage("Отменяю вход…");}return;}
+        if(state.Locked){if(cancelLogin!=null && !forward){cancelLogin.Cancel();Stage("Отменяю вход");}return;}
         if(forward){
             if(state.page==Screen.Home && state.forwardList){bool manage=state.forwardManage;Navigate(true);state.forwardManage=manage;}
             else if(state.page==Screen.Accounts && state.forwardManage){state.manage=true;state.forwardManage=false;UpdateActions();}
@@ -180,6 +182,12 @@ partial class Pulse:Window {
         state.profiles=Program.ExampleProfiles(welcome?0:name=="six"?6:10);
         state.identity=new Identity{label="studio@example.com",active=welcome?Guid.Empty:state.Current.id,code=name=="missing"?28:0};
         state.profiles.emptyStore=welcome;
+        if(name=="mismatch" || name=="saved"){
+            bool saved=name=="saved";
+            state.identity=new Identity{code=47,expected=state.Current.id,key=new string('A',64),
+                existing=saved?state.profiles.slots[1].id:Guid.Empty,label=saved?state.profiles.slots[1].email:"work@example.com"};
+            state.page=Screen.Welcome;return;
+        }
         if(welcome)state.page=Screen.Welcome;
         else{
             state.Apply(Program.Sample(DateTime.UtcNow,name=="advice"?"done":name),settings.For(state.identity.active));
@@ -198,6 +206,7 @@ partial class Pulse:Window {
         }
     }
     void InvalidateSession(DateTime since){
+        quotaProblem=null;
         state.Clear(since);reader=new Source.Reader();homeOffset=0;projectScroll=null;
     }
     sealed class Session {
@@ -210,6 +219,7 @@ partial class Pulse:Window {
             Identity login=profiles.message!=null && !profiles.emptyStore?new Identity{code=20}:Profiles.Inspect();
             var after=Profiles.Stamp();
             if(before==null || before!=after || login.New && !profiles.emptyStore ||
+                login.Mismatch && !profiles.slots.Any(x=>x.active && x.id==login.expected) ||
                 login.Connected && !profiles.slots.Any(x=>x.id==login.active && x.active))
                 login=new Identity{code=28};
             return new Session{login=login,profiles=profiles,stamp=after};
@@ -220,8 +230,8 @@ partial class Pulse:Window {
         state.profiles=actual.profiles;state.identity=actual.login;lastStamp=actual.stamp;
         if(!state.identity.Connected){
             sync.Stop();refresh.Stop();InvalidateSession(DateTime.UtcNow);
-            if(!state.identity.New)state.error=actual.profiles.emptyStore?Profiles.Status(actual.login.code,false):
-                actual.profiles.message??"Вход не совпадает с профилем\nПроверь аккаунт в Codex";
+            if(!state.identity.New && !state.identity.Mismatch)state.error=actual.profiles.emptyStore?Profiles.Status(actual.login.code,false):
+                actual.profiles.message??(actual.login.code==28?"Проверь вход в Codex Desktop":Profiles.Status(actual.login.code,false));
             state.page=Screen.Welcome;state.pending=Operation.None;state.target=null;
             return false;
         }
@@ -238,7 +248,7 @@ partial class Pulse:Window {
             if(closed)return;
             if(!ApplySession(actual)){Draw();return;}
             if(former.active!=Guid.Empty && former.active!=actual.login.active)InvalidateSession(DateTime.UtcNow);
-            state.page=Screen.Home;state.data.status="Проверяю показатели…";
+            state.page=Screen.Home;state.data.status="Проверяю показатели";
             state.data.UseActiveQuota(state.profiles,DateTime.UtcNow);Draw();Schedule();
         }catch{if(!closed){state.identity=new Identity{code=20};state.error="Не удалось проверить вход";Draw();}}
         finally{reading=false;}
@@ -304,7 +314,7 @@ partial class Pulse:Window {
     }
     void Begin(Operation op,bool background=false){
         if(closed || installing || state.working!=Operation.None || op==Operation.None)return;
-        if(op==Operation.Connect && (!state.identity.New || state.page!=Screen.Welcome))return;
+        if(op==Operation.Connect && ((!state.identity.New && !state.identity.Recoverable) || state.page!=Screen.Welcome))return;
         if(op!=Operation.Refresh && op!=Operation.Connect && (state.pending!=op || state.page!=Screen.Confirm))return;
         if(op!=Operation.Connect && (!state.identity.Connected || state.Current==null || state.Current.id!=state.identity.active))return;
         current=Operate(op,background);
@@ -326,6 +336,7 @@ partial class Pulse:Window {
         var target=state.target;
         bool add=op==Operation.Add,remove=op==Operation.Remove,change=op==Operation.Switch,connect=op==Operation.Connect;
         bool mutation=op!=Operation.Refresh;
+        bool recover=connect && from.Recoverable;
         if((change||remove||add) && state.source!=from.active)return;
         var id=target==null?Guid.Empty:target.id;
         var start=DateTime.UtcNow;
@@ -333,8 +344,8 @@ partial class Pulse:Window {
         state.verified=false;state.working=op;sync.Stop();
         if(add)cancelLogin=new CancellationTokenSource();
         var token=add?cancelLogin.Token:CancellationToken.None;
-        if(mutation){refresh.Stop();state.notice="Проверяю профиль…";Draw();}
-        else if(accountScroll!=null){state.notice="Обновляю лимиты…";UpdateActions();}
+        if(mutation){refresh.Stop();state.notice="Проверяю профиль";Draw();}
+        else if(accountScroll!=null){state.notice="Обновляю лимиты";UpdateActions();}
         try{
             await Dispatcher.Yield(DispatcherPriority.Background);
             int code=0;
@@ -347,7 +358,11 @@ partial class Pulse:Window {
                     state.profiles.slots=state.profiles.slots.Concat(new[]{extra}).ToArray();
                 }else if(remove)state.profiles.slots=state.profiles.slots.Where(x=>x.id!=id).ToArray();
                 else if(change){foreach(var slot in state.profiles.slots)slot.active=slot.id==id;}
-                else if(connect)state.profiles=Program.ExampleProfiles(1);
+                else if(recover){
+                    foreach(var slot in state.profiles.slots)slot.active=slot.id==from.existing;
+                    if(from.existing==Guid.Empty)state.profiles.slots=state.profiles.slots.Concat(new[]{
+                        new Slot{id=Guid.NewGuid(),email=from.label,active=true}}).ToArray();
+                }else if(connect)state.profiles=Program.ExampleProfiles(1);
                 after=new Session{profiles=state.profiles,login=new Identity{active=state.Current.id,label=state.Current.email}};
             }else{
                 Action<string> stage=message=>Dispatcher.BeginInvoke(new Action(()=>{
@@ -363,8 +378,9 @@ partial class Pulse:Window {
                         Draw();Schedule();
                     }));
                 };
-                code=await Task.Run(()=>Profiles.Request(id,from.active,target==null?null:target.email,testTransport,
-                    stage,add,remove,token,connect,from.key,verified,operationResult));
+                code=await Task.Run(()=>Profiles.Request(connect?Guid.Empty:id,recover?from.expected:from.active,
+                    target==null?null:target.email,testTransport,stage,add,remove,token,connect&&!recover,
+                    from.key,verified,operationResult,recover,add && copyLogin));
                 lastSummary=operationResult.Summary;
                 if(closed)return;
                 if(testTransport){
@@ -384,6 +400,7 @@ partial class Pulse:Window {
                 state.notice=null;Draw();return;
             }
             lastStamp=after.stamp;state.identity=after.login;
+            if(op==Operation.Refresh)quotaProblem=code==0?operationResult.Problem:Profiles.Status(code,false);
             if(change){
                 var result=DeskState.SwitchResult(code,from.active,id,after.login.active);
                 if(result==Outcome.Unchanged){
@@ -414,11 +431,12 @@ partial class Pulse:Window {
                     int oldIndex=Array.FindIndex(previous,x=>x.id==anchor);
                     anchor=state.profiles.slots[Math.Max(0,Math.Min(oldIndex,state.profiles.slots.Length-1))].id;
                 }
-                state.notice=code==40?"Добавление отменено":add?"Профиль добавлен":"Профиль удален";
+                state.notice=code==40?"Добавление отменено":add?"Профиль сохранен":"Профиль удален";
                 state.page=Screen.Accounts;state.manage=false;state.pending=Operation.None;state.target=null;
             }else if(!background || state.page==Screen.Accounts){
                 state.notice=code!=0?Profiles.Status(code,false):demo?"Лимиты обновлены":operationResult.Summary??"Лимиты обновлены";
             }
+            if(mutation && code==0)quotaProblem=operationResult.Problem;
             if(!early && mutation)Draw();
             else if(state.page==Screen.Accounts)RefreshCards(after.profiles);
             else{
@@ -436,7 +454,7 @@ partial class Pulse:Window {
                 if(closing)Close();
                 else{
                     if(state.page==Screen.Welcome || state.page==Screen.Error)Draw();
-                    if(accountScroll!=null)UpdateActions();
+                    if(accountScroll!=null){UpdateActions();ResizePanel();}
                     if(state.page==Screen.Home && adviceHost!=null){RefreshAdvice();ResizePanel();}
                     Schedule();
                     if(automatic && state.identity.Connected)sync.Start();

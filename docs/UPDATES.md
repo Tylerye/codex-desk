@@ -19,16 +19,16 @@
 После сборки в чистый каталог проверь весь дистрибутив и создай патч отдельно. Команды не публикуют файлы.
 
 ```powershell
-$bin = './out/CodexDesk-1.0.2-win-x64'
+$bin = './out/CodexDesk-1.0.3-win-x64'
 $patch = './out/release-patch'
 ./scripts/check.ps1 -Path $bin
-$zip = './out/CodexDesk-1.0.2-win-x64.zip'
+$zip = './out/CodexDesk-1.0.3-win-x64.zip'
 ./scripts/package.ps1 -Path $bin -Destination $zip
 ./scripts/make-patch.ps1 -Path $bin -Destination $patch -FullZip $zip
 & "$bin/CodexDesk.exe" --rehearse-patch $patch | Out-String
 ```
 
-Для выпуска нужны тег вида `v1.0.2`, полный ZIP с контрольной суммой и отдельной подписью .zip.sig (RSA-3072 PKCS#1 v1.5, SHA-256, двоичная подпись всего архива тем же ключом), `Desk-win-x64.feed` и `Desk-win-x64.patch.zip`. Подписывай только проверенный каталог. Не меняй содержимое после подписи и не выпускай два разных патча с одной версией.
+Для выпуска нужны тег вида `v1.0.3`, полный ZIP с контрольной суммой и отдельной подписью .zip.sig (RSA-3072 PKCS#1 v1.5, SHA-256, двоичная подпись всего архива тем же ключом), `Desk-win-x64.feed` и `Desk-win-x64.patch.zip`. Подписывай только проверенный каталог. Не меняй содержимое после подписи и не выпускай два разных патча с одной версией.
 
 ## Границы проверки
 

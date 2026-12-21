@@ -144,8 +144,36 @@ partial class Pulse {
     static Grid Pair(FrameworkElement a,FrameworkElement b,double gap=8){
         var row=Columns(-1,gap,-1);Put(row,a);Put(row,b,2);return row;
     }
+    internal static bool DragSurface(DependencyObject element){
+        if(element==null)return false;
+        while(element is Visual){
+            if(element is System.Windows.Controls.Primitives.ButtonBase ||
+               element is System.Windows.Controls.Primitives.ScrollBar ||
+               element is System.Windows.Controls.Primitives.Thumb ||
+               element is System.Windows.Controls.Primitives.TextBoxBase ||
+               element is Slider || element is ComboBox || element is PasswordBox)return false;
+            element=VisualTreeHelper.GetParent(element);
+        }
+        return element==null;
+    }
+    Button Support(string id="support"){
+        const string address="https://t.me/Tylerye";
+        var link=Btn(id,"Написать в Telegram",Center(Txt("Написать @Tylerye в Telegram",12.5,art.ink,500)),()=>{
+            if(snapshotMode)return;
+            try{using(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(address){UseShellExecute=true})){}}
+            catch{MessageBox.Show("Напиши в Telegram\n@Tylerye","Codex Desk");}
+        },30,12,false);
+        Hint(link,"Сообщить об ошибке в Telegram");
+        return link;
+    }
     void InitLayout(){
         Content=root;
+        root.Background=Brushes.Transparent;
+        root.MouseLeftButtonDown+=(o,e)=>{
+            if(snapshotMode || installing || picker!=null || e.Handled || Mouse.Captured!=null ||
+               e.ButtonState!=MouseButtonState.Pressed || !DragSurface(e.OriginalSource as DependencyObject))return;
+            try{DragMove();}catch(InvalidOperationException){}
+        };
         root.UseLayoutRounding=true;
         TextOptions.SetTextFormattingMode(root,TextFormattingMode.Ideal);
         stage.Margin=new Thickness(15,14,15,15);
@@ -185,10 +213,6 @@ partial class Pulse {
         double first=home?32:shortBack?36:73;
         var row=Columns(first,-1,compact?35:113,compact?5:8,75);
         row.Height=36;row.Background=Brushes.Transparent;row.Margin=new Thickness(0,0,0,14);
-        row.MouseLeftButtonDown+=(o,e)=>{
-            if(e.ButtonState!=MouseButtonState.Pressed || e.Handled || snapshotMode)return;
-            try{DragMove();}catch(InvalidOperationException){}
-        };
         if(home){
             var logo=Put(row,Btn("logo","Настроить значки",Center(art.Logo(settings.marks[0],28)),OpenIcons,34,10,false));
             Hint(logo,"Значки");

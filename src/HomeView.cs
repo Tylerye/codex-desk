@@ -41,8 +41,35 @@ partial class Pulse {
     }
     FrameworkElement Welcome(){
         var id=state.identity;
+        if(id.Mismatch && state.Current!=null){
+            bool saved=id.existing!=Guid.Empty;
+            var expected=state.Current.email??"Адрес недоступен";
+            var card=Stack(Txt("Аккаунт в Desk",12,art.tone),
+                Space(Txt(expected,15,null,600,true),0,3,0,13),
+                Txt("Сейчас в Codex",12,art.tone),Space(Txt(id.label,15,null,600,true),0,3));
+            var body=Stack(Space(Para("Аккаунты не совпадают",compact?19:22,null,600),0,8,0,15),
+                Glass(card,18,16,true));
+            string note=!id.Recoverable?"Войди в Codex под аккаунтом из первой строки":
+                saved?"Этот аккаунт уже есть в Desk":
+                    "Остальные профили сохранятся";
+            if(String.Equals(expected,id.label,StringComparison.OrdinalIgnoreCase))
+                note="Адрес совпадает, аккаунты разные\n"+note;
+            body.Children.Add(Space(Para(state.error??note,13,art.tone),2,13,2,15));
+            if(id.Recoverable){
+                var use=ActionButton("connect",state.Locked?"Подключаю":saved?"Выбрать текущий профиль":"Подключить текущий аккаунт",
+                    ()=>Begin(Operation.Connect),null,true,45);
+                use.IsEnabled=!state.Locked;
+                use.PreviewMouseLeftButtonDown+=(o,e)=>{if(e.ClickCount>1)e.Handled=true;};
+                body.Children.Add(Space(use,0,0,0,8));
+            }
+            var retry=ActionButton("recheck","Проверить вход снова",CheckLogin,"refresh");
+            retry.IsEnabled=!state.Locked;
+            body.Children.Add(retry);
+            body.Children.Add(Space(Support(),0,6));
+            return Space(body,5,0,5,0);
+        }
         bool ready=id.New,loading=id.code<0;
-        var block=Stack(new Illustration((d,w,h)=>art.Hero(d,w,h,settings.marks[0])){Height=compact?115:146});
+        var block=Stack(new Illustration((d,w,h)=>art.Hero(d,w,h,settings.marks[0])){Height=ready?96:compact?115:146});
         string title=loading?"Проверяю вход":ready?"Добро пожаловать":id.code==28 && state.profiles.emptyStore?"Войди в Codex":"Проверь вход";
         block.Children.Add(Space(Para(title,compact?24:27,null,600),0,3,0,7));
         string intro=ready?"Подключи Codex, чтобы видеть чаты и лимиты":
@@ -56,11 +83,13 @@ partial class Pulse {
             block.Children.Add(Space(Glass(row,18,12),0,0,0,13));
         }
         bool busy=loading || state.working!=Operation.None;
-        var connect=ActionButton("connect",busy?"Проверяю…":ready?"Подключить аккаунт":"Проверить вход",()=>{
+        var connect=ActionButton("connect",busy?"Проверяю":ready?"Подключить аккаунт":"Проверить вход",()=>{
             if(state.identity.New)Begin(Operation.Connect);else CheckLogin();
         },ready?"right":"refresh",true,48);
         connect.IsEnabled=!busy;block.Children.Add(connect);
         block.Children.Add(Space(Para(ready?"Профиль сохранится на этом компьютере":"Проверка не меняет вход",12,art.dim),0,11,0,4));
+        if(ready)block.Children.Add(Space(VoiceOptions(true),0,10));
+        if(!ready && !loading)block.Children.Add(Support());
         return Space(block,5,0,5,0);
     }
     FrameworkElement Home(){
@@ -109,7 +138,7 @@ partial class Pulse {
             if(!folded){arrow.RenderTransform=new RotateTransform(90);arrow.RenderTransformOrigin=new Point(.5,.5);}
             Put(header,arrow,folded?5:2);
             if(folded){
-                var t=Txt(selected!=null?selected.title:group.Count==1?first.title:"Чатов · "+group.Count,12,art.tone);
+                var t=Txt(selected!=null?selected.title:group.Count==1?first.title:"Чатов  "+group.Count,12,art.tone);
                 t.TextAlignment=TextAlignment.Right;Put(header,Space(t,0,0,6),3);
                 Put(header,Status(group.FirstOrDefault(x=>!x.finished&&!x.quiet)??first),4);
             }
@@ -210,7 +239,7 @@ partial class Pulse {
             var text=Stack(Txt("Входные токены",13.5,art.tone),fit,
                 Space(art.Meter(r.window>0?r.input/(double)r.window:null),0,4,0,1));
             text.VerticalAlignment=VerticalAlignment.Center;text.MaxWidth=209;text.HorizontalAlignment=HorizontalAlignment.Stretch;
-            Hint(text,"Входные токены · "+r.input.Value.ToString("N0",Art.Ru));
+            Hint(text,"Входные токены  "+r.input.Value.ToString("N0",Art.Ru));
             var holder=Put(usage,new Grid());holder.ColumnDefinitions.Add(new ColumnDefinition{MaxWidth=209});Put(holder,text);
             var dial=Put(usage,new Grid{Width=dialSize,Height=dialSize},2);Put(dial,art.Dial(r.Percent));
             var label=Stack(Para(r.Percent.HasValue?r.Percent+"%":"—",compact?19:22,null,600),Para("из кеша",compact?11:12,art.tone));
@@ -233,7 +262,7 @@ partial class Pulse {
         bool pro=state.Current!=null && state.Current.plan=="Pro" && !q.five.HasValue && q.week.HasValue;
         var windows=new List<FrameworkElement>();
         if(q.five.HasValue || (!q.month.HasValue && !pro))windows.Add(Quota("5 часов",q.five,q.fiveReset));
-        if(q.week.HasValue || !q.month.HasValue)windows.Add(Quota(pro?"Pro · Неделя":"Неделя",q.week,q.weekReset));
+        if(q.week.HasValue || !q.month.HasValue)windows.Add(Quota(pro?"Pro   Неделя":"Неделя",q.week,q.weekReset));
         if(q.month.HasValue)windows.Add(Quota(q.monthDays+" дней",q.month,q.monthReset));
         var grid=windows.Count==1?Columns(-1):Columns(-1,1,-1);
         Put(grid,windows[0]);

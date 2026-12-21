@@ -45,12 +45,14 @@ namespace HarnessPanel {
             voiceTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(750)};
             voiceTimer.Tick+=(o,e)=>CheckVoiceStatus();
         }
+        bool VoiceVisible(){return state.page==Screen.Welcome && state.identity.New ||
+            state.page==Screen.Settings && settings.IsOpen(SettingsSection.Voice);}
         void ResumeVoiceStatus(){
-            if(voiceTimer!=null && state.page==Screen.Settings && settings.IsOpen(SettingsSection.Voice) &&
+            if(voiceTimer!=null && VoiceVisible() &&
                 WindowState==WindowState.Normal){voiceTimer.Start();CheckVoiceStatus();}
         }
         async void CheckVoiceStatus(){
-            if(pollingVoice || changingKeys || closed || state.page!=Screen.Settings || WindowState!=WindowState.Normal)return;
+            if(pollingVoice || changingKeys || closed || !VoiceVisible() || WindowState!=WindowState.Normal)return;
             pollingVoice=true;
             try{await voiceManager.Refresh();}catch{}finally{pollingVoice=false;}
         }
@@ -60,7 +62,7 @@ namespace HarnessPanel {
                 bool active=voiceManager.Active(i);
                 bool needsAccess=i==1 && voiceManager.NeedsPermission;
                 if(voiceHealth!=null)voiceHealth.Set(i,active);
-                if(state.page!=Screen.Settings || !controls.ContainsKey("voice:"+i))continue;
+                if(!VoiceVisible() || !controls.ContainsKey("voice:"+i))continue;
                 string label=voiceManager.Status(i);
                 voiceLabels[i].Text=label;Hint(voiceLabels[i],label);
                 var toggle=controls["voice:"+i];
@@ -68,7 +70,7 @@ namespace HarnessPanel {
                 bool available=label!="Внешний модуль" && !voiceManager.Working(i) && !changingKeys;
                 toggle.IsEnabled=available;
                 toggle.Opacity=available?1:.63;
-                controls["bind:"+i].IsEnabled=available && !voiceManager.Busy;
+                if(controls.ContainsKey("bind:"+i))controls["bind:"+i].IsEnabled=available && !voiceManager.Busy;
                 if(i==1 && controls.ContainsKey("skyAllow")){
                     var grant=controls["skyAllow"];
                     var before=grant.Visibility;
@@ -90,7 +92,7 @@ namespace HarnessPanel {
             await SetVoice(i,value);
         }
         async void GrantSkyAccess(){
-            if(demo || closed || state.page!=Screen.Settings || !voiceManager.NeedsPermission ||
+            if(demo || closed || !VoiceVisible() || !voiceManager.NeedsPermission ||
                 changingKeys || installing || voiceManager.Busy)return;
             await SetVoice(1,true,true);
         }

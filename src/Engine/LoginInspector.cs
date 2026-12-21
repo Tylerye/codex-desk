@@ -10,7 +10,17 @@ internal static class LoginInspector {
     internal sealed record Login(string Account,string? Email,string? Plan=null){
         public string Key => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Account+"\n"+Email?.ToUpperInvariant())));
     }
-    internal sealed record Inspection(Login Identity,Guid Active,bool Empty);
+    internal sealed record Inspection(Login Identity,Guid Active,bool Empty,Guid Expected=default,
+        Guid Existing=default,string? RecoveryKey=null,Guid[]? Previous=null){
+        internal bool Allows(Guid expected,string? key)=>Active==Guid.Empty && Expected==expected &&
+            expected!=Guid.Empty && RecoveryKey!=null && RecoveryKey==key;
+        internal bool Preserved(Guid saved,IEnumerable<Guid> profiles){
+            var ids=profiles.ToHashSet();
+            return Previous!=null && Previous.All(ids.Contains) && ids.Contains(saved) &&
+                (Existing==Guid.Empty ? !Previous.Contains(saved) && ids.Count==Previous.Length+1 :
+                    saved==Existing && ids.Count==Previous.Length);
+        }
+    }
 
     static string? Field(JsonElement obj,string name) =>
         obj.ValueKind==JsonValueKind.Object && obj.TryGetProperty(name,out var e) && e.ValueKind==JsonValueKind.String
@@ -87,6 +97,8 @@ internal static class LoginInspector {
             throw new InvalidDataException();
         var ids=new HashSet<Guid>();
         int matches=0;
+        Guid existing=Guid.Empty;
+        bool safe=login.Email is {Length:>0 and <=320};
         bool verified=false,targetFound=target==Guid.Empty;
         foreach(var row in rows){
             Guid id=row.GetProperty("id").GetGuid();
@@ -97,8 +109,9 @@ internal static class LoginInspector {
                 using var saved=Open(Path.Combine(store,"accounts",id.ToString("D"),"auth.json"));
                 account=Decode(saved).Account;
             }
+            if(account==null || email==null || email.Any(char.IsControl))safe=false;
             if(account==login.Account && (email==null || login.Email==null || email.Equals(login.Email,StringComparison.OrdinalIgnoreCase))){
-                matches++;verified|=id==active;
+                matches++;verified|=id==active;existing=id;
             }
         }
         if(target!=Guid.Empty){
@@ -106,7 +119,28 @@ internal static class LoginInspector {
             if(address==null || rows.Count(r=>address.Equals(Field(r,"email"),StringComparison.OrdinalIgnoreCase))!=1)
                 throw new InvalidDataException();
         }
-        return new Inspection(login,verified && matches==1 && targetFound?active:Guid.Empty,false);
+        if(verified && matches==1 && targetFound)return new Inspection(login,active,false);
+        if(matches>1 || verified || matches==0 && rows.Length>=100)safe=false;
+        // Bind the explicit action to the exact list the user saw, including its active ID.
+        string? key=safe?Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            "connect-current\n"+login.Key+"\n"+root.GetRawText()))):null;
+        return new Inspection(login,Guid.Empty,false,active,existing,key,ids.ToArray());
+    }
+    internal static bool Saved(string store,Guid active,Guid added){
+        try{
+            if(added==Guid.Empty || active==added)return false;
+            using var registry=Open(Path.Combine(store,"accounts.json"));
+            using var doc=JsonDocument.Parse(registry);
+            var root=doc.RootElement;
+            if(root.GetProperty("activeAccountID").GetGuid()!=active)return false;
+            var row=root.GetProperty("accounts").EnumerateArray().Single(r=>r.GetProperty("id").GetGuid()==added);
+            using var input=Open(Path.Combine(store,"accounts",added.ToString("D"),"auth.json"));
+            var identity=Decode(input);
+            string? account=Field(row,"accountID"),email=Field(row,"email");
+            return (account!=null || email!=null && identity.Email!=null) &&
+                (account==null || account==identity.Account) &&
+                (email==null || identity.Email==null || email.Equals(identity.Email,StringComparison.OrdinalIgnoreCase));
+        }catch{return false;}
     }
     public static int Preview(string home,string store,bool legacy){
         try{
@@ -114,8 +148,12 @@ internal static class LoginInspector {
             if(!File.Exists(path))return 28;
             using var input=Open(path);
             var info=Inspect(input,store,legacy);
-            if(!info.Empty && info.Active==Guid.Empty)return 28;
             var label=Convert.ToBase64String(Encoding.UTF8.GetBytes(info.Identity.Email??"Вход Codex"));
+            if(!info.Empty && info.Active==Guid.Empty){
+                if(info.Identity.Email==null)return 28;
+                Console.WriteLine($"mismatch {info.Expected:N} {info.RecoveryKey??"-"} {label} {info.Existing:N}");
+                return 0;
+            }
             Console.WriteLine($"identity {info.Active:N} {info.Identity.Key} {label}");
             return 0;
         }catch{return 30;}
@@ -146,6 +184,20 @@ internal static class LoginInspector {
             try{Read();return 1;}catch(InvalidDataException){}
             File.WriteAllText(registry,expected.Replace("test@example.com","other@example.com"));
             if(Read().Active!=Guid.Empty)return 1;
+            var old=new {id,accountID="old",email="old@example.com"};
+            var second=Guid.NewGuid();
+            var known=new {id=second,accountID="test",email="test@example.com"};
+            File.WriteAllText(registry,JsonSerializer.Serialize(new {activeAccountID=id,accounts=new[]{old}}));
+            var first=Read();
+            if(!first.Allows(id,first.RecoveryKey) || first.Allows(second,first.RecoveryKey) ||
+               first.Allows(id,login.Key) || !first.Preserved(second,[id,second]) || first.Preserved(second,[second]))return 1;
+            File.WriteAllText(registry,JsonSerializer.Serialize(new {activeAccountID=id,accounts=new[]{old,known}}));
+            var saved=Read();
+            if(saved.Allows(id,first.RecoveryKey) || saved.Existing!=second || !saved.Preserved(second,[id,second]) ||
+               saved.Preserved(second,[id,second,Guid.NewGuid()]))return 1;
+            File.WriteAllText(registry,JsonSerializer.Serialize(new {activeAccountID=id,accounts=new[]{old,known,
+                new {id=Guid.NewGuid(),accountID="test",email="test@example.com"}}}));
+            if(Read().RecoveryKey!=null)return 1;
             File.WriteAllText(registry,"{?");
             try{Read();return 1;}catch(JsonException){}
         }finally{File.Delete(registry);tmp.Delete(false);}

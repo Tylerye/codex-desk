@@ -27,7 +27,7 @@ partial class Pulse {
     internal void SimulateRelease(bool present){
         if(!demo)throw new InvalidOperationException();
         available=present?new Release{version=new Version(1,1,0),length=160000}:null;
-        releaseStatus=present?"Доступна 1.1.0 · 157 КБ":null;
+        releaseStatus=present?"Доступна 1.1.0  157 КБ":null;
         UpdateStatus();
     }
     internal double ProjectOverflow {get{return projectScroll==null?0:projectScroll.ScrollableHeight;}}
@@ -56,6 +56,13 @@ static partial class Tests {
             w.Scenario(item);w.Draw();Image(w,item);
         }
         w.Scenario("accounts");w.state.profiles=Program.ExampleProfiles(7);w.Draw();Image(w,"seven");
+        w.Scenario("mismatch");w.Draw();Image(w,"mismatch");
+        w.Scenario("saved");w.Draw();Image(w,"saved");
+        w.Scenario("accounts");w.state.profiles=Program.ExampleProfiles(1);
+        w.state.Current.five=w.state.Current.week=w.state.Current.credits=null;
+        w.state.Current.fiveReset=w.state.Current.weekReset=null;
+        w.quotaProblem=Profiles.Result.Diagnosis("missing");w.state.notice="Лимиты не получены";w.Draw();Image(w,"quota-error");
+        w.quotaProblem=null;w.Click("add");Image(w,"add-options");
         w.Scenario("advice");w.Draw();Image(w,"advice");
         w.Click("advice");Image(w,"compared");w.Click("back");
         w.Click("settings");w.Click("section:Appearance");w.Click("section:Voice");w.Click("section:Suggestions");Image(w,"personal");
@@ -104,7 +111,7 @@ static partial class Tests {
         w.Close();a.Shutdown();return 0;
     }
     static void Layouts(Pulse w){
-        var screens=new[]{"home","accounts","welcome","settings","icons","wait","done","error","missing","six","loose"};
+        var screens=new[]{"home","accounts","welcome","settings","icons","wait","done","error","missing","six","loose","mismatch","saved"};
         int count=0;
         foreach(double width in new[]{320d,358,359,395,396,410,414,570,571,704}){
             w.previewWidth=width;w.previewHeight=930;
@@ -405,7 +412,19 @@ static partial class Tests {
             Check(Math.Abs(w.Bounds(target).Top-before.Top)<2,"hold anchor "+width+" "+w.Bounds(target).Top+" "+before.Top);
             w.Click("back");
         }
+        foreach(string scenario in new[]{"mismatch","saved"}){
+            w.Scenario(scenario);w.Draw();
+            var previous=s.profiles.slots.Select(x=>x.id).ToArray();
+            var email=s.identity.label;
+            Check(!Pulse.DragSurface(w.Control("connect")) && Pulse.DragSurface(new System.Windows.Controls.Grid()),"drag only on background");
+            w.Click("connect");await w.current;
+            Check(s.page==Screen.Home && s.Current.email==email && previous.All(id=>s.profiles.slots.Any(x=>x.id==id)) &&
+                s.profiles.slots.Length==previous.Length+(scenario=="saved"?0:1),"recover "+scenario);
+        }
         w.Scenario("missing");w.Draw();w.Click("connect");Check(s.identity.New && s.page==Screen.Welcome,"found account");
+        bool initial=w.settings.enabled[1];
+        w.Click("voice:1");Check(w.settings.enabled[1]!=initial,"welcome voice opt-in");
+        w.Click("voice:1");Check(w.settings.enabled[1]==initial,"welcome voice opt-out");
         w.Click("logo");w.Click("back");Check(s.page==Screen.Welcome,"logo back to welcome");
         w.Click("connect");await w.current;Check(s.page==Screen.Home && s.Current!=null,"first connection");
         w.Scenario("home");w.Draw();w.testTransport=true;
@@ -417,11 +436,13 @@ static partial class Tests {
         w.History(false);w.History(true);Check(s.manage,"forward management");w.Click("manage");
         w.Click("add");w.Click("confirm");await w.current;
         Check(s.profiles.slots.Length==11 && s.profiles.slots[0].active,"add");
-        w.Click("add");w.Click("confirm");await Task.Delay(60);w.Click("cancel");await w.current;
+        w.Click("add");w.Click("copyLogin");await Task.Delay(60);w.Click("cancel");await w.current;
         Check(s.profiles.slots.Length==11 && s.pending==Operation.None,"abort add");
         var second=s.profiles.slots[1];w.Click("slot:"+second.id);w.Click("confirm");await w.current;
         Check(s.Current.id==second.id && s.page==Screen.Home,"real bridge fixture switch");
-        Check(w.lastSummary=="Лимиты обновлены · 2 из 2","late quotas");
+        Check(w.lastSummary=="Лимиты обновлены  2 из 2","late quotas");
+        w.Scenario("accounts");w.Draw();w.Click("add");w.Click("copyLogin");await w.current;
+        Check(s.profiles.slots.Length==11 && s.profiles.slots[0].active && s.notice=="Профиль сохранен","copy link add via bridge");
         w.Scenario("accounts");w.Draw();w.Click("manage");w.Click("slot:"+second.id);w.Click("confirm");await w.current;
         Check(s.profiles.slots.Length==9 && !s.profiles.slots.Any(x=>x.id==second.id),"remove only selected");
     }

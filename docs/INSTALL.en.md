@@ -6,16 +6,16 @@ You can try the panel without a real sign-in or microphone. To see your own chat
 
 ## 1. Choose the right files
 
-Open **Assets** on [release v1.0.2](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.2) and save both files in the same folder.
+Open **Assets** on [release v1.0.3](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.3) and save both files in the same folder.
 
 | File | Purpose |
 | --- | --- |
-| `CodexDesk-1.0.2-win-x64.zip` | Full Windows x64 app, 58.3 MiB |
+| `CodexDesk-1.0.3-win-x64.zip` | Full Windows x64 app, 58.3 MiB |
 | `SHA256SUMS.txt` | Checksums for this release |
 
 If the files aren't there yet, wait for the release. **Code → Download ZIP** contains source code. The built-in updater uses `Desk-win-x64.patch.zip`.
 
-**Upgrading from 1.0.0 or 1.0.1.** Use the built-in updater under Settings. If persistent Skydive access is configured for this installation, approve one Windows prompt for Skydive.Voice.exe under the same account. Declining rolls back the update. Users without that grant get no elevation prompt. No manual ZIP download or PowerShell commands are needed.
+**Upgrading from 1.0.0, 1.0.1 or 1.0.2.** Use the built-in updater under Settings. If persistent Skydive access is configured for this installation, approve one Windows prompt for Skydive.Voice.exe under the same account. Declining rolls back the update. Users without that grant get no elevation prompt. No manual ZIP download or PowerShell commands are needed.
 
 **For manual replacement**, [revoke any existing grant](#skydive) first. Finish dictation, close Desk, extract to a new folder and keep the old installation until you verify your profiles. If LocalHome.txt or UseExistingSwitcher.flag exists beside the old EXE, copy those files to the new folder before first launch. Check profiles and update shortcuts.
 
@@ -32,11 +32,11 @@ If the files aren't there yet, wait for the release. **Code → Download ZIP** c
 Open the download folder in File Explorer. Type `powershell` in the address bar and press Enter. Paste the entire block below. It only reads the files and compares the ZIP's SHA-256 to both the checksum file and the pinned value for this version.
 
 ```powershell
-$zip = 'CodexDesk-1.0.2-win-x64.zip'
-$expected = '822E138880D55300567EDB09E89300AABE49AAE876E517FA605B3C4AF989981C'
+$zip = 'CodexDesk-1.0.3-win-x64.zip'
+$expected = '1594741ED4D0F9F2A9D05780B6B78944430075867FE31AEB58B2142F5ADC3FE7'
 $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
 $lines = @(Get-Content -LiteralPath 'SHA256SUMS.txt' -ErrorAction Stop |
-    Where-Object { $_ -match '^[0-9A-Fa-f]{64}\s+\*?CodexDesk-1\.0\.2-win-x64\.zip$' })
+    Where-Object { $_ -match '^[0-9A-Fa-f]{64}\s+\*?CodexDesk-1\.0\.3-win-x64\.zip$' })
 if ($lines.Count -ne 1 -or $actual -ne $expected -or $lines[0].Substring(0,64) -ne $actual) {
     throw 'Stop: SHA-256 check failed'
 }
@@ -47,7 +47,7 @@ Continue only if you see `SHA-256 OK`. If verification fails, check that the dow
 
 ## 3. Run Desk
 
-Choose **Extract All** and select a new local folder you can write to. Open the nested `CodexDesk-1.0.2-win-x64` folder. Keep `Engine`, `Modules` and `Onest` next to `CodexDesk.exe`. If you move the app, move the whole folder.
+Choose **Extract All** and select a new local folder you can write to. Open the nested `CodexDesk-1.0.3-win-x64` folder. Keep `Engine`, `Modules` and `Onest` next to `CodexDesk.exe`. If you move the app, move the whole folder.
 
 To try demo mode, open PowerShell in the folder containing the EXE and run
 
@@ -75,7 +75,11 @@ Demo profiles are fictional. Close the demo and double-click `CodexDesk.exe` to 
 
 ## Troubleshooting
 
-If chat counters are empty, start a task in Codex and wait for a request. Chat rows depend on recent local events. If the profile engine fails to start, check the Engine folder and the Visual C++ x64 package. Avoid standalone DLL downloads. For a sign-in mismatch, verify the account in Codex and close other profile managers. Leave credential files untouched.
+For a different browser profile, choose **Аккаунты Codex → Добавить → Скопировать ссылку входа** (Copy sign-in link). Paste it into the desired browser profile on the same PC. Keep Desk open until you see **Профиль сохранен** (Profile saved). Use one fresh link per account and never share it.
+
+You can enable dictation on the welcome screen. Drag the window by its background. Desk detects the bundled CLI in the registered Codex Desktop package.
+
+If chat counters are empty, start a task in Codex and wait for a request. Chat rows depend on recent local events. If the profile engine fails to start, check the Engine folder and the Visual C++ x64 package. Avoid standalone DLL downloads. If the accounts differ, compare both addresses. Connect the current account or select its existing profile to keep the other profiles. Leave credential files untouched.
 
 <a name="privacy"></a>
 ## Privacy, voice and updates

@@ -45,6 +45,9 @@ sealed class Identity {
     public int code;
     public string label,key;
     public Guid active;
+    public Guid expected,existing;
+    public bool Mismatch {get{return code==47 && expected!=Guid.Empty;}}
+    public bool Recoverable {get{return Mismatch && key!=null;}}
     public bool Connected {get{return code==0 && active!=Guid.Empty;}}
     public bool New {get{return code==0 && active==Guid.Empty;}}
 }
@@ -155,6 +158,8 @@ class Profiles {
             case 43:return "Вход не завершен или профиль уже есть";
             case 44:return "Удаление не подтверждено";
             case 46:return "Сначала подключи профиль Codex";
+            case 48:return "Не удалось скопировать ссылку\nПопробуй снова или открой браузер";
+            case 49:return "Не удалось подтвердить сохранение входа\nПроверь список профилей";
             case 45:return "Проверь список аккаунтов";
             default:return "Проверь вход в Codex";
         }
@@ -173,6 +178,17 @@ class Profiles {
     static readonly object TimeLock=new object();
     internal sealed class Result {
         public string Summary;
+        public string Problem;
+        internal static string Diagnosis(string code){
+            switch(code){
+                case "missing":return "Не найден codex.exe\nПроверь установку Codex Desktop";
+                case "launch":return "Не удалось запустить codex.exe";
+                case "timeout":return "Codex не ответил вовремя\nПопробуй еще раз";
+                case "login":return "Проверь вход в Codex Desktop";
+                case "weekly":return "Codex не вернул недельный лимит";
+                default:return "Попробуй обновить лимиты позже";
+            }
+        }
     }
     static Dictionary<Guid,string> dates=new Dictionary<Guid,string>();
     static Dictionary<Guid,string> plans=new Dictionary<Guid,string>();
@@ -211,6 +227,12 @@ class Profiles {
                 if(p.ExitCode!=0)return new Identity{code=p.ExitCode};
                 string[] fields=output.Result.Trim().Split(' ');
                 Guid id;
+                Guid existing;
+                if(fields.Length==5 && fields[0]=="mismatch" && Guid.TryParseExact(fields[1],"N",out id) &&
+                    id!=Guid.Empty && Guid.TryParseExact(fields[4],"N",out existing) &&
+                    (fields[2]=="-" || fields[2].Length==64 && fields[2].All(Uri.IsHexDigit)) && fields[3].Length<2048)
+                    return new Identity{code=47,expected=id,existing=existing,key=fields[2]=="-"?null:fields[2],
+                        label=Encoding.UTF8.GetString(Convert.FromBase64String(fields[3]))};
                 if(fields.Length==4 && fields[0]=="identity" && Guid.TryParseExact(fields[1],"N",out id) &&
                     fields[2].Length==64 && fields[2].All(Uri.IsHexDigit) && fields[3].Length<2048)
                     return new Identity{active=id,key=fields[2],label=Encoding.UTF8.GetString(Convert.FromBase64String(fields[3]))};
@@ -227,7 +249,7 @@ class Profiles {
     }
     internal static int Request(Guid target,Guid active,string expectedEmail,bool fixture=false,Action<string> progress=null,
             bool add=false,bool remove=false,CancellationToken cancel=default(CancellationToken),bool bootstrap=false,
-            string identityKey=null,Action<Guid> verified=null,Result result=null){
+            string identityKey=null,Action<Guid> verified=null,Result result=null,bool recover=false,bool copyLogin=false){
         bool change=target!=Guid.Empty && !remove;
         if(add && (remove || target!=Guid.Empty) || remove && target==Guid.Empty)return 13;
         if(result==null)result=new Result();
@@ -236,6 +258,7 @@ class Profiles {
             var before=fixture?null:Get();
             var slots=fixture?new[]{new Slot{id=active,active=true},new Slot{id=target,email=expectedEmail}}:before.slots;
             if(!fixture && (String.IsNullOrEmpty(identityKey) || identityKey.Length!=64 || !identityKey.All(Uri.IsHexDigit)))return 28;
+            if(recover && (bootstrap || fixture || add || remove || change))return 13;
             if(bootstrap){
                 if(active!=Guid.Empty || target!=Guid.Empty || slots.Length!=0 || add || remove || fixture || !before.emptyStore)return 13;
             }else if(active==Guid.Empty || !slots.Any(s=>s.id==active&&s.active))return 13;
@@ -246,7 +269,7 @@ class Profiles {
             using(var child=Process.Start(psi)){
                 step=22;
                 child.ErrorDataReceived+=(o,e)=>{};child.BeginErrorReadLine();
-                string op=bootstrap?"bootstrap":add?"add":remove?"remove-confirmed":change?"switch-confirmed":"refresh";
+                string op=recover?"connect-current":bootstrap?"bootstrap":add?(copyLogin?"add-copy":"add"):remove?"remove-confirmed":change?"switch-confirmed":"refresh";
                 byte[] command=Encoding.ASCII.GetBytes(op+" "+active.ToString("N")+" "+target.ToString("N")+(fixture?"":" "+identityKey)+"\n");
                 child.StandardInput.BaseStream.Write(command,0,command.Length);
                 child.StandardInput.BaseStream.Flush();
@@ -257,10 +280,12 @@ class Profiles {
                 step=23;
                 while((line=child.StandardOutput.ReadLine())!=null){
                     if(progress!=null)switch(line){
-                        case "stage login":progress("Открываю страницу входа");break;
+                        case "stage login":progress(copyLogin?"Готовлю ссылку":"Открываю страницу входа");break;
+                        case "stage copied":progress("Ссылка скопирована\nВставь ее в нужный профиль браузера");break;
+                        case "stage saved":progress("Профиль сохранен на этом ПК");break;
                         case "stage browser":progress("Заверши вход в браузере");break;
                         case "stage remove":progress("Удаляю локальный профиль");break;
-                        case "stage quotas":progress("Обновляю лимиты");break;
+                        case "stage quotas":progress(add?"Профиль сохранен\nОбновляю лимиты":"Обновляю лимиты");break;
                         case "stage verify":progress("Проверяю движок");break;
                         case "stage init":progress("Загружаю профили");break;
                         case "stage account":progress("Сверяю текущий вход");break;
@@ -270,10 +295,15 @@ class Profiles {
                     if(fixture && line=="fixture-ok")seen=true;
                     string[] parts=line.Split(' ');
                     int count,total;
+                    if(parts.Length==4 && parts[0]=="quota-error" && int.TryParse(parts[2],out count) &&
+                       int.TryParse(parts[3],out total) && count>=0 && count<total && total<=100){
+                        result.Summary=count==0?"Лимиты не получены":"Обновлено "+count+" из "+total;
+                        result.Problem=Result.Diagnosis(parts[1]);continue;
+                    }
                     if(parts.Length==3 && parts[0]=="quotas" && int.TryParse(parts[1],out count) && int.TryParse(parts[2],out total)
                        && count>=0 && total>0 && count<=total && total<=100){
-                        result.Summary="Лимиты обновлены · "+count+" из "+total;
-                        if(progress!=null)progress("Обновляю лимиты · "+count+" из "+total);
+                        result.Summary=count==total?"Лимиты обновлены  "+count+" из "+total:"Обновлено "+count+" из "+total;
+                        if(progress!=null)progress((add?"Профиль сохранен\n":"")+"Обновляю лимиты  "+count+" из "+total);
                         continue;
                     }
                     Guid id;DateTime t;
@@ -282,7 +312,7 @@ class Profiles {
                         labels[id]=parts[2];continue;
                     }
                     if(parts.Length==2 && parts[0]=="verified" && Guid.TryParseExact(parts[1],"N",out id) && id!=Guid.Empty){
-                        if(verified!=null && (bootstrap || id==(change?target:active)))verified(id);
+                        if(verified!=null && (recover || bootstrap || id==(change?target:active)))verified(id);
                         continue;
                     }
                     if(parts.Length==2 && Guid.TryParseExact(parts[0],"N",out id) && (add||slots.Any(s=>s.id==id)) &&
@@ -294,7 +324,8 @@ class Profiles {
                 if(fixture)return seen?0:24;
                 var after=Get().slots;
                 if(bootstrap && after.Count(s=>s.active)!=1)return 28;
-                if(!bootstrap && !after.Any(s=>s.active && s.id==(change?target:active)))return 14;
+                if(recover && (after.Count(s=>s.active)!=1 || slots.Any(s=>!after.Any(a=>a.id==s.id))))return 45;
+                if(!recover && !bootstrap && !after.Any(s=>s.active && s.id==(change?target:active)))return 14;
                 if(remove && !new HashSet<Guid>(slots.Where(s=>s.id!=target).Select(s=>s.id)).SetEquals(after.Select(s=>s.id)))return 44;
                 if(add && (after.Length!=slots.Length+1 || slots.Any(s=>!after.Any(a=>a.id==s.id))))return 45;
                 lock(TimeLock){dates=fresh;plans=labels;}

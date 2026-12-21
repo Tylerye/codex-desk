@@ -73,7 +73,7 @@ partial class Pulse {
         string balance=(slot.five.HasValue?"5 ч  "+slot.five+"%     ":"")+"7 д  "+slot.week+"%";
         var text=Stack(Txt(title,11.5,art.accent,600),
             Space(Txt(slot.email,compact?13:14,null,600),0,2,0,2),
-            Txt((slot.plan==null?"":slot.plan+"   ·   ")+balance,11.5,art.tone));
+            Txt((slot.plan==null?"":slot.plan+"      ")+balance,11.5,art.tone));
         var grid=Columns(-1,0,27);
         Put(grid,Space(text,0,0,5));
         var action=Put(grid,Btn("advice","Сравнить с "+slot.email,Center(Line(Txt("Сравнить",12,null,500),
@@ -87,7 +87,7 @@ partial class Pulse {
             },33,15),1);
         action.Width=compact?84:96;
         var next=slot.fiveReset.HasValue && slot.fiveReset<slot.weekReset?slot.fiveReset:slot.weekReset;
-        Hint(action,(result.weekly?"Мало на неделю":"Мало на 5 часов")+" · "+slot.email+" · "+Art.ResetLabel(next,DateTime.Now));
+        Hint(action,(result.weekly?"Мало на неделю":"Мало на 5 часов")+"  "+slot.email+"  "+Art.ResetLabel(next,DateTime.Now));
         var hide=Put(grid,Btn("hideAdvice","Скрыть до сброса",Center(art.Icon("close",15,art.tone)),()=>{
             hiddenOwner=state.identity.active;hiddenUntil=result.reset;RefreshAdvice();ResizePanel();
         },28,14,false),2);
@@ -126,7 +126,7 @@ partial class Pulse {
             box.Children.Add(ChoiceRow("order:",compact?new[]{"Больше","Меньше"}:new[]{"Самый большой","Самый маленький"},settings.preferSmaller?1:0,i=>{
                 settings.preferSmaller=i==1;AdviceChanged("order:"+i);
             }));
-            box.Children.Add(Space(Txt("Для каждого аккаунта берем меньший остаток. Все лимиты должны быть выше порога",11.5,art.tone,400,true),0,9,0,6));
+            box.Children.Add(Space(Txt("Сравниваем меньший остаток у каждого аккаунта\nОба лимита должны быть выше порога",11.5,art.tone,400,true),0,9,0,6));
         }
         return Glass(Space(box,compact?10:14,3,compact?10:14,3),18);
     }

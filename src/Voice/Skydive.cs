@@ -142,16 +142,19 @@ namespace HarnessPanel {
           return 0;
         }
         // Read-only UIA probe. Never invoke a button from a status request.
-        static int inspecting,observed;
+        static int inspecting,observed,probeEpoch;
+        static readonly object probeLock=new object();
         static long nextProbe;
         static IntPtr inspectedPanel;
         static uint inspectedPid;
         static int ButtonStatus(uint pid,IntPtr panel){
             if(inspectedPanel!=panel || inspectedPid!=pid){
+                Interlocked.Increment(ref probeEpoch);
                 inspectedPanel=panel;inspectedPid=pid;observed=0;nextProbe=0;
             }
-            if(DateTime.UtcNow.Ticks>=nextProbe && Interlocked.CompareExchange(ref inspecting,1,0)==0){
-                nextProbe=DateTime.UtcNow.AddSeconds(3).Ticks;
+            if(DateTime.UtcNow.Ticks>=Interlocked.Read(ref nextProbe) && Interlocked.CompareExchange(ref inspecting,1,0)==0){
+                int epoch=Volatile.Read(ref probeEpoch);
+                Interlocked.Exchange(ref nextProbe,DateTime.UtcNow.AddSeconds(3).Ticks);
                 ThreadPool.QueueUserWorkItem(_=>{
                     int result=0;
                     try{
@@ -159,7 +162,7 @@ namespace HarnessPanel {
                         if(!VoiceHost.Stopped && Panel(pid)==panel && IsSkydive(pid))
                             result=FindButton(pid,panel,out chosen,out pattern);
                     }catch{}
-                    if(inspectedPanel==panel && inspectedPid==pid)
+                    lock(probeLock)if(epoch==Volatile.Read(ref probeEpoch) && inspectedPanel==panel && inspectedPid==pid)
                         Volatile.Write(ref observed,result==5?11:result==12||result==13?result:
                             result==Expand||result==Composer?Expand:4);
                     Volatile.Write(ref inspecting,0);
@@ -384,6 +387,11 @@ namespace HarnessPanel {
                             if(result==5 || result==10 || result==12 || result==13 || result==6){
                                 last=sw.ElapsedMilliseconds;VoiceHost.Report(1);
                             }else if(result==4 || result==15 || result==9)VoiceHost.Report(4);
+                            lock(probeLock){
+                                Interlocked.Increment(ref probeEpoch);
+                                Volatile.Write(ref observed,0);
+                                Interlocked.Exchange(ref nextProbe,DateTime.UtcNow.AddMilliseconds(100).Ticks);
+                            }
                         }
                     }
                 }catch{blocked=true;VoiceHost.Report(7);}
@@ -393,6 +401,16 @@ namespace HarnessPanel {
         }
         internal static void Validate(){
             if(Tests()!=0)throw new Exception("Sky voice");
+            foreach(int toggle in new[]{12,13}){
+                int stage=0,invocations=0;
+                foreach(int found in new[]{Expand,Expand,9,7,Composer,Composer,0,5,toggle}){
+                    int action=NextAction(found,stage);
+                    if(action==Expand || action==Composer){stage=action;invocations++;}
+                    else if(action!=0 && action!=toggle)throw new Exception("Unexpected transition");
+                }
+                if(invocations!=2 || stage!=Composer || NextAction(toggle,stage)!=toggle)
+                    throw new Exception("Repeated expansion");
+            }
             if(Fresh(451) || !Fresh(451,true) || !Fresh(900,true) || Fresh(901,true))
                 throw new Exception("Expansion timeout");
             for(int code=0;code<=18;code++){

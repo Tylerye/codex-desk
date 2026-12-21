@@ -159,7 +159,7 @@ partial class Pulse {
         Put(choice,Txt(DeskSettings.Faces[theme.font],13,null,500));
         var arrow=Put(choice,art.Icon("right",14,art.tone),1);
         arrow.RenderTransformOrigin=new Point(.5,.5);arrow.RenderTransform=new RotateTransform(90);
-        var face=Btn("font","Шрифт · "+DeskSettings.Faces[theme.font],Space(choice,12,0,8),ShowFonts,33,11);
+        var face=Btn("font","Шрифт  "+DeskSettings.Faces[theme.font],Space(choice,12,0,8),ShowFonts,33,11);
         face.Width=compact?144:155;
         var preview=Line(art.Logo(settings.marks[0],21),Space(art.Logo(settings.marks[1],21),7,0,8),art.Icon("right",14));
         var change=Btn("icons","Значки",Option("Значки",preview,36),OpenIcons,41,10,false);
@@ -167,7 +167,8 @@ partial class Pulse {
             Option("Палитра",tones),inks,Option("Шрифт",face),change);
         return Glass(Space(options,compact?10:14,4,compact?10:14,4),19);
     }
-    UIElement VoiceOptions(){
+    UIElement VoiceOptions(){return VoiceOptions(false);}
+    FrameworkElement VoiceOptions(bool welcome){
         var voice=Stack();
         for(int i=0;i<2;i++){
             int key=i;
@@ -175,8 +176,9 @@ partial class Pulse {
             var label=Shortcuts.Label(settings.keys[i]);
             var control=Columns(-1,18);
             Put(control,Space(Txt(label,12.5,null,500),7,0,2));Put(control,art.Icon("keyboard",15),1);
-            var bind=Btn("bind:"+i,"Клавиша "+name,control,()=>OpenCapture(key),32,10);
-            bind.Width=compact?118:131;Hint(bind,label);
+            FrameworkElement bind=welcome?(FrameworkElement)Txt(label,12.5,art.tone,500):
+                Btn("bind:"+i,"Клавиша "+name,control,()=>OpenCapture(key),32,10);
+            bind.Width=welcome?(compact?94:114):(compact?118:131);Hint(bind,label);
             var on=demo?settings.enabled[i]:voiceManager.Active(i);
             var toggle=Toggle("voice:"+i,"Диктовка "+name,on,v=>VoiceChange(key,v));
             var row=Columns(-1,0);
@@ -186,7 +188,7 @@ partial class Pulse {
             caption.VerticalAlignment=VerticalAlignment.Center;
             Put(row,caption);
             Put(row,Line(bind,Space(toggle,8)),1);
-            row.Height=53;
+            row.Height=welcome?45:53;
             voice.Children.Add(row);
         }
         var allow=Btn("skyAllow","Разрешить доступ к Skydive",Center(Line(art.Icon("shield",16),
@@ -195,9 +197,14 @@ partial class Pulse {
         Hint(allow,"Windows запросит разрешение только для Skydive.Voice до выхода из Desk");
         voice.Children.Add(allow);
         RefreshVoiceView();
+        if(welcome)return Glass(Space(Stack(Txt("Диктовка",14,null,600),
+            Space(Txt("По умолчанию выключена",12,art.tone,400,true),0,2,0,4),
+            voice),12,10,12,5),18);
         return Stack(
             Glass(Space(voice,compact?10:14,4,compact?10:14,4),19),
-            Space(Para(demo?"Демо · микрофон не включается":"Нажми на название клавиши, чтобы поменять ее",12,art.tone),2,7,2,0));
+            Space(Para(demo?"В демо микрофон выключен":
+                "Для Codex открой чат, для Skydive покажи панель\nКоротко нажми и отпусти клавишу\nЧтобы сменить ее, нажми на название",12,art.tone),2,7,2,0),
+            Support("voiceSupport"));
     }
     void ConfirmReset(bool symbols){
         var cancel=ActionButton("pick:cancel","Отмена",()=>DismissPicker(true),null,false,37);
@@ -305,8 +312,8 @@ partial class Pulse {
         heldModifier=Key.None;candidate=null;state.page=Screen.Settings;Draw("bind:"+module);
     }
     UIElement ShortcutView(){
-        captured=Para(candidate==null?"Жду нажатия…":Shortcuts.Label(candidate),17,null,500);
-        captureHint=Para("Сейчас · "+Shortcuts.Label(settings.keys[module]),13,art.tone);
+        captured=Para(candidate==null?"Жду нажатия":Shortcuts.Label(candidate),17,null,500);
+        captureHint=Para("Сейчас  "+Shortcuts.Label(settings.keys[module]),13,art.tone);
         var record=Btn("record","Задать сочетание",captured,()=>controls["record"].Focus(),60,16);
         record.PreviewKeyDown+=(o,e)=>{
             var key=e.Key==Key.System?e.SystemKey:e.Key;

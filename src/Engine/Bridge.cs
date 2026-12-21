@@ -14,6 +14,7 @@ using HarnessPanel;
 // The Swift host is the sole owner of profile operations. No credentials in this protocol.
 static class Guard {
     public static int LoginAllowed;
+    public static bool CopyLogin;
     internal static bool AllowedUrl(string? text){
         if(string.IsNullOrEmpty(text) || text.Length>16384 || text.Any(c=>char.IsControl(c)||c=='"'||c=='\\'))return false;
         if(!Uri.TryCreate(text,UriKind.Absolute,out var uri) || uri.Scheme!="https" || !uri.IsDefaultPort ||
@@ -25,9 +26,14 @@ static class Guard {
             Failure=41;throw new IOException("Unexpected browser request");
         }
         try{
+            if(CopyLogin){
+                if(!Fixture)LoginClipboard.Copy(url!);
+                Console.WriteLine("stage copied");
+                return;
+            }
             if(!Fixture)Process.Start(new ProcessStartInfo(url!){UseShellExecute=true})?.Dispose();
             Console.WriteLine("stage browser");
-        }catch(Exception){Failure=42;throw new IOException("Browser unavailable");}
+        }catch(Exception){Failure=CopyLogin?48:42;throw new IOException("Login action unavailable");}
     }
     public static volatile bool Confirmed,Fixture,Closed;
     public static long RefreshEpoch;
@@ -62,6 +68,40 @@ sealed class SerialContext:SynchronizationContext {
 }
 static class Bridge {
     static string operation="",expectedKey="";
+    static async Task<int> RecoveryTest(){
+        var temp=Directory.CreateTempSubdirectory("Desk-AccountTest-");
+        string data=Path.Combine(temp.FullName,"store"),home=temp.CreateSubdirectory("home").FullName;
+        string path=Verify();
+        // Synthetic identities only. Never start a real CLI in the isolated profile.
+        Environment.SetEnvironmentVariable("CODEX_CLI_PATH",Path.Combine(temp.FullName,"missing.exe"));
+        try{
+            Guid first=Guid.Empty,second=Guid.Empty;
+            foreach(string name in new[]{"first","second","first"}){
+                string claims=Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new {email=name+"@example.com"})).TrimEnd('=');
+                string file=Path.Combine(home,"auth.json");
+                File.WriteAllBytes(file,JsonSerializer.SerializeToUtf8Bytes(new {tokens=new {account_id=name,id_token="fake."+claims+".test"}}));
+                using var input=LoginInspector.Open(file);
+                var pre=LoginInspector.Inspect(input,data,false);
+                if(!pre.Empty && !pre.Allows(name=="first"?second:first,pre.RecoveryKey))return 71;
+                await using var core=new CoreClient(path,data,home);
+                await core.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                if(core.State.ActiveAccountID is not Guid active || !Ready(core.State,active))return 72;
+                if(!pre.Empty && !pre.Preserved(active,core.State.Accounts.Select(r=>r.Profile.Id)))return 73;
+                if(first==Guid.Empty)first=active;
+                else if(name=="second")second=active;
+                else if(first!=active || core.State.Accounts.Length!=2)return 74;
+                input.Position=0;
+                if(LoginInspector.Inspect(input,data,false).Active!=active)return 75;
+                foreach(var row in core.State.Accounts){
+                    if(row.Profile.Id!=active && !LoginInspector.Saved(data,active,row.Profile.Id))return 77;
+                    using var saved=LoginInspector.Open(Path.Combine(data,"accounts",row.Profile.Id.ToString("D"),"auth.json"));
+                    if(LoginInspector.Decode(saved).Account!=(row.Profile.Id==first?"first":"second"))return 76;
+                }
+            }
+            Console.WriteLine("Isolated host: first login, new login, saved login and both profiles verified.");
+            return 0;
+        }finally{temp.Delete(true);}
+    }
     static async Task<int> CleanHost(){
         string path=Verify();
         var temp=Directory.CreateTempSubdirectory("Desk-Isolated-");
@@ -118,9 +158,15 @@ static class Bridge {
     }
     static int Main(string[] args){
         try {
+            if(args.SequenceEqual(new[]{"--check-bundled-cli"})){
+                bool found=CliDiscovery.Find(null)!=null;
+                Console.WriteLine("Desktop CLI found="+found);
+                return found?0:1;
+            }
             if(args.SequenceEqual(new[]{"--clean-test"})){
                 SynchronizationContext.SetSynchronizationContext(new SerialContext());
-                return CleanHost().GetAwaiter().GetResult();
+                int clean=CleanHost().GetAwaiter().GetResult();
+                return clean==0?RecoveryTest().GetAwaiter().GetResult():clean;
             }
             if(args.SequenceEqual(new[]{"--test"}))return Test().GetAwaiter().GetResult();
             if(args.SequenceEqual(new[]{"--home-check"})){
@@ -167,11 +213,14 @@ static class Bridge {
         if(request.Length is not (3 or 4) || !Guid.TryParseExact(request[1],"N",out active) ||
            !Guid.TryParseExact(request[2],"N",out target) )return false;
         operation=request[0];
+        Guard.CopyLogin=operation=="add-copy";
+        if(Guard.CopyLogin)operation="add";
         if(request.Length==4){
             if(request[3].Length!=64 || !request[3].All(Uri.IsHexDigit))return false;
             expectedKey=request[3];
         }
         if(operation=="bootstrap")return target==Guid.Empty && active==Guid.Empty;
+        if(operation=="connect-current")return request.Length==4 && active!=Guid.Empty && target==Guid.Empty;
         if(active==Guid.Empty)return false;
         return (operation=="switch-confirmed" || operation=="remove-confirmed") && target!=active && target!=Guid.Empty ||
                (operation=="refresh" || operation=="add") && target==Guid.Empty;
@@ -259,6 +308,14 @@ static class Bridge {
         }catch(Exception){result.Clear();}
         return result;
     }
+    static string FailureKind(string? error)=>error switch{
+        "The Codex executable could not be found."=>"missing",
+        "Codex app-server did not respond before the timeout."=>"timeout",
+        "Codex did not return an account identity."=>"login",
+        "No weekly Codex Usage window is available."=>"weekly",
+        _ when error?.StartsWith("Codex app-server failed to start:",StringComparison.Ordinal)==true=>"launch",
+        _=>"unknown"
+    };
     static async Task WaitForCache(CoreClient core){
         Console.WriteLine("stage quotas");
         long baseline=Interlocked.Read(ref Guard.RefreshEpoch);
@@ -270,7 +327,15 @@ static class Bridge {
             int count=rows.Count(x=>fresh.Contains(x.Profile.Id));
             if(count!=last){Console.WriteLine($"quotas {count} {rows.Length}");last=count;}
             if(count==rows.Length || watch.ElapsedMilliseconds>=25000 ||
-               (watch.ElapsedMilliseconds>=3000 && rows.All(x=>fresh.Contains(x.Profile.Id) || x.UsageStatus is "stale" or "unavailable")))break;
+               (watch.ElapsedMilliseconds>=3000 && rows.All(x=>fresh.Contains(x.Profile.Id) || x.UsageStatus is "stale" or "unavailable"))){
+                if(count<rows.Length){
+                    var kinds=rows.Where(x=>!fresh.Contains(x.Profile.Id)).Select(x=>FailureKind(x.UsageError)).Distinct().ToArray();
+                    string reason=kinds.Length==1?kinds[0]:"unknown";
+                    if(reason=="unknown" && watch.ElapsedMilliseconds>=25000)reason="timeout";
+                    Console.WriteLine($"quota-error {reason} {count} {rows.Length}");
+                }
+                break;
+            }
             await Task.Delay(250);
         }
     }
@@ -278,24 +343,29 @@ static class Bridge {
         Console.WriteLine("stage init");
         Interlocked.Exchange(ref Guard.RefreshEpoch,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         FileStream? locked=null;
+        LoginInspector.Inspection? recovery=null;
         if(!Guard.Fixture){
             try{
                 locked=LoginInspector.Open(Path.Combine(home,"auth.json"));
                 var pre=LoginInspector.Inspect(locked,Store,DeskPaths.Legacy,target);
-                if(operation=="bootstrap" ? !pre.Empty || expectedKey!=pre.Identity.Key
+                if(operation=="connect-current"){
+                    if(!pre.Allows(active,expectedKey)){locked.Dispose();return 28;}
+                    recovery=pre;
+                }else if(operation=="bootstrap" ? !pre.Empty || expectedKey!=pre.Identity.Key
                     : pre.Empty || pre.Active!=active || expectedKey!=pre.Identity.Key){
                     locked.Dispose();return 28;
                 }
             }catch{locked?.Dispose();return 30;}
         }
         using var readGuard=locked;
-        await using var core=new CoreClient(path,Guard.Fixture?AppContext.BaseDirectory:Store,home);
+        await using var core=new CoreClient(path,Guard.Fixture?AppContext.BaseDirectory:Store,home,!Guard.Fixture);
         try{await core.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(45));}
         catch(TimeoutException){return 25;}catch(Exception){return 26;}
         finally{locked?.Dispose();}
         Console.WriteLine("stage account");
-        if(operation=="bootstrap"){
+        if(operation=="bootstrap" || recovery!=null){
             if(core.State.ActiveAccountID is not Guid saved || !Ready(core.State,saved))return 28;
+            if(recovery!=null && !recovery.Preserved(saved,core.State.Accounts.Select(x=>x.Profile.Id)))return 45;
             active=saved;
         }
         int code;
@@ -311,7 +381,7 @@ static class Bridge {
             try{
                 using var read=LoginInspector.Open(Path.Combine(home,"auth.json"));
                 var actual=LoginInspector.Inspect(read,Store,DeskPaths.Legacy);
-                if(actual.Empty || actual.Active!=result)return 14;
+                if(actual.Empty || actual.Active!=result || recovery!=null && actual.Identity.Key!=recovery.Identity.Key)return 14;
                 Console.WriteLine($"verified {result:N}");
             }catch{return 14;}
         }
@@ -369,6 +439,9 @@ static class Bridge {
         if(!Ready(final,active))return 45;
         var current=final.Accounts.Select(r=>r.Profile.Id).ToHashSet();
         if(current.Count==before.Count+1 && before.IsSubsetOf(current)){
+            var added=current.Except(before).Single();
+            if(!Guard.Fixture && !LoginInspector.Saved(Store,active,added))return 49;
+            Console.WriteLine("stage saved");
             Interlocked.Exchange(ref Guard.RefreshEpoch,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             await core.CommandAsync("refresh");
             return 0;
@@ -411,7 +484,9 @@ static class Bridge {
         Guid a=Guid.NewGuid(),b=Guid.NewGuid();
         var rows=new[]{a,b}.Select(id=>new AccountRow(new Profile(id,"test",null),"X",null,null)).ToArray();
         var s=AccountSnapshot.Empty with {Accounts=rows,ActiveAccountID=a};
-        if(LoginInspector.Test()!=0)return 1;
+        if(LoginInspector.Test()!=0 || !CliDiscovery.Test() ||
+           FailureKind("The Codex executable could not be found.")!="missing" ||
+           FailureKind("private detail")!="unknown")return 1;
         int checks=8;
         foreach(var bad in new[]{s with {ActiveAccountID=b},s with {ActiveIdentityConfirmed=false},s with {IsMutating=true},
                 s with {IsAddingAccount=true},s with {Error="test"},s with {Accounts=[rows[0],rows[0]]},

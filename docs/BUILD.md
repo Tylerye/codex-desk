@@ -16,7 +16,7 @@ pwsh -NoProfile -File scripts/package.ps1
 
 Для автономной сборки с уже проверенным комплектом Swift передай в build.ps1 параметр `-NativeDirectory` с каталогом SwitcherHost.exe, его DLL и лицензий. Для нестандартного SDK используй `-DotnetRoot`. Отдельный установленный SDK на пользовательском компьютере не требуется.
 
-Для повторной локальной сборки с проверенным ZIP 1.0.2, 1.0.1 или 1.0.0 параметр `-RuntimeArchive` берет из него только Swift-хост и среды выполнения после проверки SHA-256. Код панели и моста компилируется заново. Этот путь проверен на PowerShell 7.7 с комплектным Roslyn. При изменении Swift или адаптации под другой runtime нужна полная сборка.
+Для повторной локальной сборки с проверенным ZIP 1.0.3, 1.0.2, 1.0.1 или 1.0.0 параметр `-RuntimeArchive` берет из него только Swift-хост и среды выполнения после проверки SHA-256. Код панели и моста компилируется заново. Этот путь проверен на PowerShell 7.7 с комплектным Roslyn. При изменении Swift или адаптации под другой runtime нужна полная сборка.
 
 ## Проверки и границы поддержки
 
@@ -39,7 +39,7 @@ pwsh -NoProfile -File scripts/check.ps1
 pwsh -NoProfile -File scripts/package.ps1
 ~~~
 
-The build uses a fresh output folder. Pass -Output to build.ps1 and the same directory as -Path to check.ps1 and package.ps1 for subsequent builds. To use a prebuilt native runtime, pass -NativeDirectory with SwitcherHost.exe, its DLLs and licenses. Use -DotnetRoot for a custom SDK. For this specific release, -RuntimeArchive accepts the verified full 1.0.2, 1.0.1 or 1.0.0 ZIP. That path rebuilds the C# components and reuses the trusted native host and runtime files. It requires PowerShell 7.4 or later with a compatible Roslyn. Changes to Swift require a full build.
+The build uses a fresh output folder. Pass -Output to build.ps1 and the same directory as -Path to check.ps1 and package.ps1 for subsequent builds. To use a prebuilt native runtime, pass -NativeDirectory with SwitcherHost.exe, its DLLs and licenses. Use -DotnetRoot for a custom SDK. For this specific release, -RuntimeArchive accepts the verified full 1.0.3, 1.0.2, 1.0.1 or 1.0.0 ZIP. That path rebuilds the C# components and reuses the trusted native host and runtime files. It requires PowerShell 7.4 or later with a compatible Roslyn. Changes to Swift require a full build.
 
 Use --demo for sample profiles, --preview in a new empty folder for screenshots, and --smoke for a short offline startup test. The --voice-test fixture does not install keyboard handlers or access a microphone. The -SkipUI switch excludes window tests on headless systems. Real sign-in and voice behavior require separate manual testing.
 
