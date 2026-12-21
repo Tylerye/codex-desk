@@ -15,7 +15,7 @@ Open **Assets** on [release v1.0.0](https://github.com/Tylerye/codex-desk/releas
 
 If the files aren't there yet, wait for the release. **Code → Download ZIP** contains source code. The built-in updater uses `Desk-win-x64.patch.zip`.
 
-**Already using Desk?** Open the gear menu and click **Проверить** (Check). Don't extract over a working installation. Local files such as `LocalHome.txt` and `UseExistingSwitcher.flag` may connect that installation to existing data.
+**Already using 1.0.0 without Skydive-Access.ps1?** Download the refreshed full ZIP. The updater skips equal versions. Finish dictation, close Desk, extract to a new folder and keep the old installation until you verify your profiles. If LocalHome.txt or UseExistingSwitcher.flag exists beside the old EXE, copy those files to the new folder before first launch. Check profiles and update shortcuts.
 
 ### Requirements
 
@@ -31,7 +31,7 @@ Open the download folder in File Explorer. Type `powershell` in the address bar 
 
 ```powershell
 $zip = 'CodexDesk-1.0.0-win-x64.zip'
-$expected = 'FBEDDAC4C3156626518A507C6612B0045F505408CCD113C4D8AF4622F96B95B7'
+$expected = 'E451A1F21943A01E82A5D0B0C361EBFB0289A5E4EF078844248199EEB142C2E6'
 $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
 $lines = @(Get-Content -LiteralPath 'SHA256SUMS.txt' -ErrorAction Stop |
     Where-Object { $_ -match '^[0-9A-Fa-f]{64}\s+\*?CodexDesk-1\.0\.0-win-x64\.zip$' })
@@ -83,3 +83,23 @@ Profiles default to `%LOCALAPPDATA%\CodexDesk\Profiles`. A legacy setup with `Us
 Left Shift works in the active Codex window. Right Shift requires a visible Skydive panel. Desk starts without asking for administrator rights. If Settings → Диктовка shows **Нужен доступ** (Access required), choose **Разрешить доступ к Skydive** and approve only Skydive.Voice.exe. This lasts until Desk closes. Closing Desk stops its helpers but does not stop recording in the target app.
 
 Both shortcuts, startup with Codex and daily GitHub checks are off by default. When startup is enabled, closing Desk leaves a small process waiting for a new Codex instance. Disable it in Settings to remove the startup shortcut. Update checks can run manually or once a day. A compatible patch requires confirmation and signature verification. If a full build is needed, follow the release instructions and preserve existing local files.
+
+<a name="skydive"></a>
+## Right Shift after a restart
+
+Skip this step if Right Shift already works without repeated prompts. You can give Windows one-time permission to run a protected copy of Skydive.Voice with elevated rights. This on-demand task is scoped to the current user and stores no password. The helper exits with Desk.
+
+1. [Verify the full ZIP](#verify), extract it to its final location and close Desk.
+2. Type powershell in that folder's address bar and press Enter. Run the command below and approve Windows PowerShell as the same user.
+
+~~~powershell
+.\Skydive-Access.ps1 -Mode Enable
+~~~
+
+3. Start Desk normally, enable Skydive dictation and tap Right Shift on the visible panel. Test again after restarting Desk. If your Windows policy blocks scripts, keep using manual access. Leave Windows protections in place.
+
+**Revoke access** before moving or replacing the build. Close Desk and run the following from the same directory in elevated x64 Windows PowerShell. This removes the task and protected copy. A new build requires fresh consent.
+
+~~~powershell
+.\Skydive-Access.ps1 -Mode Remove
+~~~

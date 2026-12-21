@@ -6,6 +6,7 @@ $inputArchive=[IO.File]::OpenRead((Resolve-Path -LiteralPath $Archive).Path)
 try {
     $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputArchive))
     $trusted=@{
+        'E451A1F21943A01E82A5D0B0C361EBFB0289A5E4EF078844248199EEB142C2E6'='CodexDesk-1.0.0-win-x64'
         'FBEDDAC4C3156626518A507C6612B0045F505408CCD113C4D8AF4622F96B95B7'='CodexDesk-1.0.0-win-x64'
     }
     if(!$trusted.ContainsKey($hash)){throw 'Unexpected runtime archive'}

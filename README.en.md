@@ -27,7 +27,7 @@ If you cannot access my PC, walk me through the steps.
 Otherwise, check compatibility and look for an existing installation.
 From release v1.0.0, download only CodexDesk-1.0.0-win-x64.zip
 and SHA256SUMS.txt. Check the ZIP's SHA-256 against the list and the line below.
-FBEDDAC4C3156626518A507C6612B0045F505408CCD113C4D8AF4622F96B95B7
+E451A1F21943A01E82A5D0B0C361EBFB0289A5E4EF078844248199EEB142C2E6
 If the release is missing, the hashes differ or Desk is already
 installed, stop and explain my options. Never overwrite files.
 
@@ -87,11 +87,17 @@ All screenshots use fictional accounts in demo mode. Demo mode doesn't start the
 
 Desk keeps saved profiles on this computer and reads chat metadata and counters from local Codex files. Keep profile files out of Git and cloud storage. They contain live credentials. Once connected, Desk checks quotas through Codex at launch and every three minutes. The selected voice app handles audio. Desk starts without asking for administrator rights. If Settings → Диктовка shows **Нужен доступ** (Access required), choose **Разрешить доступ к Skydive** and approve only Skydive.Voice.exe. This lasts until Desk closes. Both helpers exit with Desk. If startup with Codex is enabled, a single background process waits for the next Codex launch.
 
-When building from the current source, you can [grant Skydive access once](docs/BUILD.md#skydive) to avoid repeated Windows prompts after Desk restarts. The v1.0.0 release ZIP does not include this option.
+The refreshed ZIP includes [optional one-time Skydive setup](docs/INSTALL.en.md#skydive) for systems that prompt again after each Desk restart.
 
 Startup with Codex, both voice modules and daily update checks are off by default. Installing a patch always requires confirmation.
 
 [Privacy and updates](docs/INSTALL.en.md#privacy) · [Build and test](docs/BUILD.md#english)
+
+## Feedback
+
+Found a bug or have an idea? Message [@Tylerye on Telegram](https://t.me/Tylerye) or [open an issue](https://github.com/Tylerye/codex-desk/issues/new). For bugs, include your Windows and Desk versions, steps to reproduce and what happened. Have a fix? [Open a pull request](https://github.com/Tylerye/codex-desk/compare).
+
+Hide email addresses and chat titles in screenshots. Never share sign-in files, tokens or full logs. Report security issues privately.
 
 ---
 

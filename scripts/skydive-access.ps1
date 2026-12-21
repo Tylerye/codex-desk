@@ -1,7 +1,7 @@
 #requires -Version 5.1
 # Run with 64-bit Windows PowerShell. Check makes no persistent changes.
 param(
-    [ValidateSet('Check','Install','Remove')][string]$Mode='Check',
+    [ValidateSet('Check','Enable','Install','Remove')][string]$Mode='Check',
     [string]$DeskRoot,
     [ValidatePattern('^[A-F0-9]{64}$')][string]$DeskHash,
     [ValidatePattern('^[A-F0-9]{64}$')][string]$VoiceHash,
@@ -11,7 +11,15 @@ $ErrorActionPreference='Stop'
 if(![Environment]::Is64BitProcess -or $PSVersionTable.PSEdition -ne 'Desktop'){throw 'Use x64 Windows PowerShell'}
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $sid=$identity.User.Value
-if($Mode -ne 'Check'){
+$builtDesk='@@DESK_SHA256@@'
+$builtVoice='@@VOICE_SHA256@@'
+$packaged=$builtDesk -match '^[0-9A-F]{64}$' -and $builtVoice -match '^[0-9A-F]{64}$'
+if($packaged){
+    $DeskRoot=$PSScriptRoot
+    $DeskHash=$builtDesk
+    $VoiceHash=$builtVoice
+}elseif($Mode -eq 'Enable'){throw 'Use Enable only from the verified portable ZIP'}
+if($Mode -in 'Install','Remove'){
     if(!([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Administrator consent required'}
     if($Mode -eq 'Install' -and $ExpectedSid -ne $sid){throw 'Use the same interactive account'}
 }
@@ -47,7 +55,7 @@ if($Mode -eq 'Remove'){
     [IO.Directory]::Delete($dir,$false)
     return
 }
-if($previous -or (Test-Path -LiteralPath $dir)){throw 'Existing grant. Remove it explicitly before replacing it.'}
+if($Mode -ne 'Check' -and ($previous -or (Test-Path -LiteralPath $dir))){throw 'Existing grant. Remove it explicitly before replacing it.'}
 if(!$DeskHash -or !$VoiceHash -or $DeskRoot -notmatch '^[A-Za-z]:\\' -or $DeskRoot -match '[\r\n%]'){throw 'Local Desk installation and pinned hashes required'}
 # The original published 1.0.0 archive predates the managed protocol.
 if($VoiceHash -eq '1AC3EA3AAE24CC46513FD1AE6979FDE747E6422E0415D1FE4E40D35D81A8D1AA'){throw 'This release lacks managed voice support'}
@@ -73,9 +81,17 @@ $action.Arguments='--managed'
 $acl=[Security.AccessControl.DirectorySecurity]::new()
 $acl.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;$sid)")
 $security="O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;$sid)"
-if($Mode -eq 'Check'){
+if($Mode -in 'Check','Enable'){
     if($def.Triggers.Count -or $def.Actions.Count -ne 1 -or $def.Actions.Item(1).Path -ne $exe){throw 'Unexpected task'}
     'Preflight OK: pinned build, protected directory, one fixed action, no triggers'
+    if($Mode -eq 'Enable'){
+        # Only the explicit Enable command can prompt. No password or saved arguments.
+        $shell=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        $options=@('-NoProfile','-File',('"'+$PSCommandPath+'"'),'-Mode','Install','-ExpectedSid',$sid)
+        $setup=Start-Process -FilePath $shell -ArgumentList $options -Verb RunAs -WindowStyle Hidden -WorkingDirectory ([Environment]::SystemDirectory) -Wait -PassThru
+        if($setup.ExitCode -ne 0){throw 'Installation failed'}
+        'Skydive access enabled. Start Desk normally.'
+    }
     return
 }
 $created=$false

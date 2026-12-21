@@ -47,7 +47,7 @@ Run scripts/check-source.ps1 -Index before committing. A public release needs a 
 
 ## Skydive
 
-**Только для сборки из текущих исходников.** Архив релиза v1.0.0 не поддерживает этот режим. Если после перезапуска Desk снова нужен доступ, можно один раз разрешить запуск защищенной копии Skydive.Voice для своей учетной записи Windows. При обычной установке эта задача не создается. На компьютере с несколькими пользователями каждый настраивает доступ отдельно. Требуется учетная запись с правом повышения до администратора.
+**Для самостоятельной сборки.** В готовом ZIP уже есть [упрощенная настройка](INSTALL.md#skydive). Если после перезапуска Desk снова нужен доступ, можно один раз разрешить запуск защищенной копии Skydive.Voice для своей учетной записи Windows. При обычной установке эта задача не создается. На компьютере с несколькими пользователями каждый настраивает доступ отдельно. Требуется учетная запись с правом повышения до администратора.
 
 Закрой Desk. В обычном PowerShell из корня исходников укажи каталог установленной программы и каталог своей проверенной сборки. Не вычисляй эталонные хеши по неизвестной установке. Выполни проверку и сверь параметры до подтверждения Windows.
 
@@ -79,4 +79,4 @@ if ($setup.ExitCode) { throw 'Installation failed' }
 .\scripts\skydive-access.ps1 -Mode Remove
 ~~~
 
-**English.** Build from the current source first. The v1.0.0 release ZIP lacks this feature. This optional local setup grants persistent permission for one protected Skydive helper. Close Desk, run the first block from the source root with a trusted build, then run the second in the same shell and approve Windows PowerShell once. Only the helper runs elevated. The on-demand task has no triggers or stored password. Restart Desk and test Right Shift with the Skydive panel open. To revoke access or before replacing or moving the build, close Desk and run the last command in elevated x64 Windows PowerShell as the same user. Changed paths or hashes cause Desk to fall back to regular access.
+**English.** For the release ZIP follow the [shorter setup guide](INSTALL.en.md#skydive). These steps cover a local source build. This optional local setup grants persistent permission for one protected Skydive helper. Close Desk, run the first block from the source root with a trusted build, then run the second in the same shell and approve Windows PowerShell once. Only the helper runs elevated. The on-demand task has no triggers or stored password. Restart Desk and test Right Shift with the Skydive panel open. To revoke access or before replacing or moving the build, close Desk and run the last command in elevated x64 Windows PowerShell as the same user. Changed paths or hashes cause Desk to fall back to regular access.

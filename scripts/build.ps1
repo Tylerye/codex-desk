@@ -81,4 +81,9 @@ foreach($f in Get-ChildItem -LiteralPath "$root\assets\Onest" -File){
     if($f.Extension -eq '.ttf' -or $f.Name -eq 'OFL.txt'){Copy-DeskFile $f.FullName "$Output\Onest\$($f.Name)"}
 }
 & "$PSScriptRoot\compile-ui.ps1" -Output "$Output\CodexDesk.exe"
+# Bind the optional installer to this exact pair of binaries at build time.
+$access=[IO.File]::ReadAllText("$PSScriptRoot\skydive-access.ps1")
+$access=$access.Replace('@@DESK_SHA256@@',(Get-FileHash -LiteralPath "$Output\CodexDesk.exe").Hash)
+$access=$access.Replace('@@VOICE_SHA256@@',(Get-FileHash -LiteralPath "$Output\Modules\Skydive.Voice.exe").Hash)
+[IO.File]::WriteAllText("$Output\Skydive-Access.ps1",$access,[Text.Encoding]::ASCII)
 "Built $Output"
