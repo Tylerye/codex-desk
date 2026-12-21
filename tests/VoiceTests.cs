@@ -58,6 +58,8 @@ namespace HarnessPanel {
                     Check(codex.Status()==2 && sky.Status()==2,"no partial assignment");
                     Check(codex.Set(Shortcuts.Binding("Ctrl+F9")) && sky.Set(Shortcuts.Binding("RightShift")),"resume");
                     Check(codex.Status()==1 && sky.Status()==1,"both resumed");
+                    Check(sky.Set(Shortcuts.Binding("F8")) && sky.Status()==1,"Skydive custom key");
+                    Check(sky.Set(Shortcuts.Binding("Ctrl+F8")) && sky.Status()==1,"Skydive custom chord");
                     for(int i=0;i<50;i++)Check(codex.Pause() && codex.Set(new VoiceKey(160,0)),"binding stress");
                     Check(sky.DisconnectFixture(),"parent loss");
                     Check(codex.Status()==1,"isolation");

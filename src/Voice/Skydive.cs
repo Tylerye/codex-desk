@@ -81,7 +81,25 @@ namespace HarnessPanel {
          if(n=="Unmute microphone" || n=="Включить микрофон")return 13;
          return 0;
         }
-        static bool Fresh(long age){return age>=0&&age<=450;}
+        static bool Fresh(long age,bool revealed=false){return age>=0&&age<=(revealed?900:450);}
+        const int Expand=16, Composer=17;
+        static int RevealFor(string name){
+            if(name=="Expand voice input")return Expand;
+            if(name=="Control computer")return Composer;
+            return 0;
+        }
+        // Never turn a toggle into a new voice session if the task ends during expansion.
+        static int NextAction(int action,int stage){
+            if(stage==Expand && action==Composer)return Composer;
+            // The WinUI tree can briefly contain disabled, duplicate or stale controls.
+            if(stage!=0 && action!=12 && action!=13)return 0;
+            return action;
+        }
+        // Expanding the pill can activate a different window. UIA stays pinned to the
+        // original visible host. No keystroke is ever sent to the foreground window.
+        static bool FocusAllowed(IntPtr now,IntPtr focus,IntPtr panel,bool revealed){
+            return revealed || now==focus || now==panel;
+        }
         static bool CanStart(long sinceLast){return sinceLast>=220;}
         static int Merge(int current,int candidate){
          if(current==0)return candidate;
@@ -95,11 +113,15 @@ namespace HarnessPanel {
           chosen=null;pattern=null;
           int action=0;
           bool mic=false;
+          AutomationElement expand=null,composer=null;
+          int expands=0,composers=0;
           foreach(AutomationElement b in buttons){
            if(b.Current.ProcessId!=(int)pid||b.Current.IsOffscreen)continue;
            var n=b.Current.Name??"";
            int candidate=ActionFor(n);
            if(candidate==0){
+            if(RevealFor(n)==Expand){expand=b;expands++;}
+            if(RevealFor(n)==Composer){composer=b;composers++;}
             if(n.IndexOf("microphone",StringComparison.OrdinalIgnoreCase)>=0 || n.IndexOf("микрофон",StringComparison.OrdinalIgnoreCase)>=0)mic=true;
             continue;
            }
@@ -107,6 +129,11 @@ namespace HarnessPanel {
            if(candidate>action){action=candidate;chosen=b;}
           }
           if(mic&&action<12)return 15;
+          if(action==0 && (expands!=0 || composers!=0)){
+           if(expands>1 || (expands==0 && composers>1))return 7;
+           action=expands==1?Expand:Composer;
+           chosen=expands==1?expand:composer;
+          }
           if(chosen!=null){
            if(!chosen.Current.IsEnabled||chosen.Current.IsOffscreen)return 9;
            if(!chosen.TryGetCurrentPattern(InvokePattern.Pattern,out pattern))return 4;
@@ -133,7 +160,8 @@ namespace HarnessPanel {
                             result=FindButton(pid,panel,out chosen,out pattern);
                     }catch{}
                     if(inspectedPanel==panel && inspectedPid==pid)
-                        Volatile.Write(ref observed,result==5?11:result==12||result==13?result:4);
+                        Volatile.Write(ref observed,result==5?11:result==12||result==13?result:
+                            result==Expand||result==Composer?Expand:4);
                     Volatile.Write(ref inspecting,0);
                 });
             }
@@ -142,26 +170,44 @@ namespace HarnessPanel {
         }
         static int InvokeVoice(uint pid,IntPtr panel,IntPtr focus,Stopwatch age,VoiceKey binding){
 
-         for(int pass=0;pass<3;pass++){
-          if(!Fresh(age.ElapsedMilliseconds))return 18;
-          if(Panel(pid)!=panel)return 7;
+         int stage=0;
+         bool revealed=false;
+         while(Fresh(age.ElapsedMilliseconds,revealed)){
+          if(VoiceHost.Stopped || binding!=VoiceHost.Current || !VoiceKey.NothingDown(Down))return 7;
+          var current=Panel(pid);
+          if(revealed){
+           if(current==IntPtr.Zero){Thread.Sleep(25);continue;}
+           if(!SameSession(pid,CurrentOwner()))return 7;
+          }
+          if(current!=panel)return 7;
           var fg=GetForegroundWindow();
-          if(fg!=focus&&fg!=panel)return 7;
+          if(revealed && fg==IntPtr.Zero){Thread.Sleep(25);continue;}
+          if(!FocusAllowed(fg,focus,panel,revealed))return 7;
           AutomationElement chosen;object pattern;
-          int action=FindButton(pid,panel,out chosen,out pattern);
-          if(action!=0 && action!=5 && action!=12 && action!=13)return action;
+          int action;
+          try{action=NextAction(FindButton(pid,panel,out chosen,out pattern),stage);}
+          catch(ElementNotAvailableException){if(!revealed)throw;Thread.Sleep(25);continue;}
+          bool reveal=action==Expand || action==Composer;
+          if(!reveal && action!=0 && action!=5 && action!=12 && action!=13)return action;
           if(action!=0){
-           if(!StillValid(binding,focus,panel,pid,age))return 7;
+           if(!StillValid(binding,focus,panel,pid,age,revealed))return 7;
            var now=GetForegroundWindow();
-           if(now!=focus&&now!=panel)return 7;
+           if(!FocusAllowed(now,focus,panel,revealed))return 7;
            if(!chosen.Current.IsEnabled||chosen.Current.IsOffscreen||chosen.Current.ProcessId!=(int)pid||
-              ActionFor(chosen.Current.Name)!=action||!StillValid(binding,focus,panel,pid,age))return 7;
-           if(!Fresh(age.ElapsedMilliseconds))return 18;
+              (reveal?RevealFor(chosen.Current.Name):ActionFor(chosen.Current.Name))!=action||
+              !StillValid(binding,focus,panel,pid,age,revealed))return 7;
+           if(!Fresh(age.ElapsedMilliseconds,revealed))return 18;
            ((InvokePattern)pattern).Invoke();
+           if(reveal){
+            stage=action;
+            revealed=true;
+            Thread.Sleep(30);
+            continue;
+           }
            if(action==5&&now==panel)return focus==panel?10:6;
            return action;
           }
-          if(pass<2)Thread.Sleep(45);
+          Thread.Sleep(35);
          }
          return 4;
         }
@@ -224,10 +270,10 @@ namespace HarnessPanel {
             ActionFor("Выключить микрофон")!=12 || ActionFor("Включить микрофон")!=13 || ActionFor("Отправить")!=0||Speak("Send")||Speak("Stop")||Speak(""))return 1;
          return 0;
         }
-        static bool StillValid(VoiceKey key,IntPtr focus,IntPtr panel,uint pid,Stopwatch age){
+        static bool StillValid(VoiceKey key,IntPtr focus,IntPtr panel,uint pid,Stopwatch age,bool revealed=false){
             IntPtr now=GetForegroundWindow();
-            return !VoiceHost.Stopped && key==VoiceHost.Current && (now==focus || now==panel) &&
-                Fresh(age.ElapsedMilliseconds) && SameSession(pid,CurrentOwner()) && Panel(pid)==panel &&
+            return !VoiceHost.Stopped && key==VoiceHost.Current && FocusAllowed(now,focus,panel,revealed) &&
+                Fresh(age.ElapsedMilliseconds,revealed) && SameSession(pid,CurrentOwner()) && Panel(pid)==panel &&
                 VoiceKey.NothingDown(Down);
         }
         // Check only the integrity of the already validated panel owner. The
@@ -347,6 +393,25 @@ namespace HarnessPanel {
         }
         internal static void Validate(){
             if(Tests()!=0)throw new Exception("Sky voice");
+            if(Fresh(451) || !Fresh(451,true) || !Fresh(900,true) || Fresh(901,true))
+                throw new Exception("Expansion timeout");
+            for(int code=0;code<=18;code++){
+                int toggle=code==12||code==13?code:0;
+                if(NextAction(code,Composer)!=toggle || NextAction(code,Expand)!=(code==Composer?Composer:toggle))
+                    throw new Exception("Toggle only");
+            }
+            var other=new IntPtr(3);var focus=new IntPtr(1);var panel=new IntPtr(2);
+            if(FocusAllowed(other,focus,panel,false) || !FocusAllowed(other,focus,panel,true))
+                throw new Exception("Focus after expansion");
+            foreach(string label in new[]{"Expand voice input","Control computer"}){
+                int reveal=RevealFor(label);
+                if(reveal==0 || NextAction(reveal,0)!=reveal || NextAction(reveal,reveal)!=0 ||
+                   NextAction(5,reveal)!=0 || NextAction(12,reveal)!=12 || NextAction(13,reveal)!=13)
+                    throw new Exception("Collapsed voice toggle");
+            }
+            if(RevealFor("Stop Skydive")!=0 || RevealFor("Send")!=0 || RevealFor("Working")!=0 ||
+               RevealFor("Control computer now")!=0 || NextAction(5,0)!=5)
+                throw new Exception("Unexpected voice action");
             for(int ms=-1;ms<=751;ms++)for(int mask=0;mask<16;mask++){
                 bool ok=Accept((mask&1)!=0,ms,(mask&2)==0,(mask&4)==0);
                 if(ok!=((mask&7)==0 && ms>=0 && ms<=650))throw new Exception("Tap duration");

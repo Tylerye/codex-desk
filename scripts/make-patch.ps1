@@ -1,5 +1,5 @@
 #requires -Version 7.4
-param([Parameter(Mandatory)][string]$Path,[Parameter(Mandatory)][string]$Destination)
+param([Parameter(Mandatory)][string]$Path,[Parameter(Mandatory)][string]$Destination,[string]$FullZip)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $Path).Path
 $secret=Join-Path $env:LOCALAPPDATA 'CodexDesk.Release\signing-v1.dpapi'
@@ -36,5 +36,16 @@ try{
     [IO.File]::WriteAllText($feed,$message+"`n"+[Convert]::ToBase64String($signature),[Text.Encoding]::ASCII)
     & "$root\CodexDesk.exe" --verify-patch $target | Out-String
     if($LASTEXITCODE){throw 'The packaged client rejected this patch'}
+    if($FullZip){
+        $name="CodexDesk-$version-win-x64.zip"
+        if((Split-Path $FullZip -Leaf) -cne $name){throw 'Wrong release archive name'}
+        $stream=[IO.File]::OpenRead((Resolve-Path -LiteralPath $FullZip).Path)
+        try{
+            $sig=$rsa.SignData($stream,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            $stream.Position=0
+            if(!$rsa.VerifyData($stream,$sig,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){throw 'ZIP signature failed'}
+            [IO.File]::WriteAllBytes((Join-Path $target "$name.sig"),$sig)
+        }finally{$stream.Dispose()}
+    }
     "Local patch v$version verified ($size bytes)"
 }finally{$rsa.Dispose()}

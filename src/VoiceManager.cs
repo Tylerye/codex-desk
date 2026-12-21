@@ -293,6 +293,7 @@ namespace HarnessPanel {
                     else if(status==12)label="Микрофон включен";
                     else if(status==13)label="Микрофон выключен";
                     else if(status==14)label="Ищу кнопку…";
+                    else if(status==16)label="Панель свернута";
                 }
                 if(labels[i]!=label){labels[i]=label;Changed();}
             }

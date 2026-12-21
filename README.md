@@ -5,7 +5,7 @@
 ![Codex Desk — чаты, лимиты и диктовка в одном окне Windows](docs/images/cover-ru.png)
 
 <p align="center">
-  <a href="https://github.com/Tylerye/codex-desk/releases/tag/v1.0.0"><strong>Скачать для Windows x64</strong></a> &nbsp; · &nbsp; v1.0.0 &nbsp; · &nbsp; ZIP, 58,3 МиБ &nbsp; · &nbsp; <a href="LICENSE">Apache-2.0</a>
+  <a href="https://github.com/Tylerye/codex-desk/releases/tag/v1.0.1"><strong>Скачать для Windows x64</strong></a> &nbsp; · &nbsp; v1.0.1 &nbsp; · &nbsp; ZIP, 58,3 МиБ &nbsp; · &nbsp; <a href="LICENSE">Apache-2.0</a>
 </p>
 
 **Codex Desk** — независимая панель для Codex Desktop. Закрепи ее поверх редактора или вынеси на второй монитор. Пока Codex работает, видно, в каких чатах идет работа, сколько входных токенов пришлось на последний запрос и когда обновятся лимиты аккаунта.
@@ -18,16 +18,16 @@
 Скопируй блок целиком в **Codex, Claude, Grok, Gemini** или другой чат. Если у помощника есть доступ к твоему ПК, он сможет установить Desk и открыть деморежим. В обычном чате ты получишь пошаговую инструкцию. [Краткая справка для помощников](llms.txt)
 
 ```text
-Помоги установить Codex Desk 1.0.0 для Windows x64.
+Помоги установить Codex Desk 1.0.1 для Windows x64.
 Репозиторий https://github.com/Tylerye/codex-desk
 Прочитай README.md и llms.txt. Покажи на одном примере,
 чем панель полезна и какие у нее ограничения.
 
 Если у тебя нет доступа к моему ПК, проведи меня по шагам.
 Если доступ есть, проверь совместимость и наличие прежней установки.
-Скачай из выпуска v1.0.0 только CodexDesk-1.0.0-win-x64.zip
+Скачай из выпуска v1.0.1 только CodexDesk-1.0.1-win-x64.zip
 и SHA256SUMS.txt. Сверь SHA-256 архива со списком и со строкой ниже.
-E451A1F21943A01E82A5D0B0C361EBFB0289A5E4EF078844248199EEB142C2E6
+9A69C4788C21C1951E9E41A181DD5E6A84FD3EEFB49BC368CC031802D9D29885
 Если выпуск недоступен, хеш не совпал или Desk уже установлен,
 остановись и объясни, что делать дальше. Ничего не перезаписывай.
 
@@ -40,7 +40,7 @@ E451A1F21943A01E82A5D0B0C361EBFB0289A5E4EF078844248199EEB142C2E6
 ## Установка вручную
 
 1. Проверь, что у тебя Windows 10 или 11 x64. Для работы с профилями нужны Codex Desktop и [Visual C++ Redistributable x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/). Интерфейс панели на русском.
-2. В [выпуске 1.0.0](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.0) скачай `CodexDesk-1.0.0-win-x64.zip` и `SHA256SUMS.txt`. Если выпуск еще не опубликован, дождись его. Архив исходников и патч для первого запуска не подходят.
+2. В [выпуске 1.0.1](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.1) скачай `CodexDesk-1.0.1-win-x64.zip` и `SHA256SUMS.txt`. Если выпуск еще не опубликован, дождись его. Архив исходников и патч для первого запуска не подходят.
 3. [Проверь SHA-256](docs/INSTALL.md#verify), распакуй всю папку и запусти `CodexDesk.exe` без прав администратора. Для знакомства без входа открой PowerShell в папке приложения и выполни `.\CodexDesk.exe --demo`.
 4. Для работы войди в Codex Desktop. При обычном запуске Desk проверь адрес и нажми **Подключить аккаунт**.
 

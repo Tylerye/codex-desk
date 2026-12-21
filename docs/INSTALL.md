@@ -6,16 +6,16 @@
 
 ## 1. Выбери архив
 
-На странице [выпуска v1.0.0](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.0) открой **Assets** и сохрани два файла в одну папку.
+На странице [выпуска v1.0.1](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.1) открой **Assets** и сохрани два файла в одну папку.
 
 | Файл | Для чего |
 | --- | --- |
-| `CodexDesk-1.0.0-win-x64.zip` | Полная версия для Windows x64, 58,3 МиБ |
+| `CodexDesk-1.0.1-win-x64.zip` | Полная версия для Windows x64, 58,3 МиБ |
 | `SHA256SUMS.txt` | Контрольные суммы файлов выпуска |
 
 Если файлов нет, дождись публикации. Кнопка **Code → Download ZIP** скачивает исходники. Файл `Desk-win-x64.patch.zip` нужен только встроенному обновлению.
 
-**Если у тебя уже есть 1.0.0 без Skydive-Access.ps1**, скачай обновленный полный ZIP. Автообновление пропускает ту же версию. Заверши диктовку, закрой Desk и распакуй архив в новую папку. Не удаляй прежнюю установку до проверки входов. Если рядом со старым EXE есть LocalHome.txt или UseExistingSwitcher.flag, сохрани копии этих файлов в новой папке до первого запуска. Проверь профили и обнови ярлыки.
+**Обновление с 1.0.0.** Если ты настраивал постоянный доступ к Skydive, перед заменой [отзови его](#skydive) в старой папке. Используй полный ZIP 1.0.1 и заново разреши доступ в новой папке. Встроенный патч не обновляет Skydive-Access.ps1. Заверши диктовку, закрой Desk и распакуй архив в новую папку. Не удаляй прежнюю установку до проверки входов. Если рядом со старым EXE есть LocalHome.txt или UseExistingSwitcher.flag, сохрани копии этих файлов в новой папке до первого запуска. Проверь профили и обнови ярлыки.
 
 ### Системные требования
 
@@ -30,11 +30,11 @@
 В Проводнике открой папку с двумя файлами. Набери `powershell` в адресной строке и нажми Enter. Скопируй блок целиком. Он только читает оба файла и сверяет SHA-256 с контрольной суммой этой версии.
 
 ```powershell
-$zip = 'CodexDesk-1.0.0-win-x64.zip'
-$expected = 'E451A1F21943A01E82A5D0B0C361EBFB0289A5E4EF078844248199EEB142C2E6'
+$zip = 'CodexDesk-1.0.1-win-x64.zip'
+$expected = '9A69C4788C21C1951E9E41A181DD5E6A84FD3EEFB49BC368CC031802D9D29885'
 $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
 $lines = @(Get-Content -LiteralPath 'SHA256SUMS.txt' -ErrorAction Stop |
-    Where-Object { $_ -match '^[0-9A-Fa-f]{64}\s+\*?CodexDesk-1\.0\.0-win-x64\.zip$' })
+    Where-Object { $_ -match '^[0-9A-Fa-f]{64}\s+\*?CodexDesk-1\.0\.1-win-x64\.zip$' })
 if ($lines.Count -ne 1 -or $actual -ne $expected -or $lines[0].Substring(0,64) -ne $actual) {
     throw 'Stop: SHA-256 check failed'
 }
@@ -45,7 +45,7 @@ if ($lines.Count -ne 1 -or $actual -ne $expected -or $lines[0].Substring(0,64) -
 
 ## 3. Открой панель
 
-Выбери **Извлечь все** и новую папку на локальном диске, где у тебя есть права записи. Открой вложенную папку `CodexDesk-1.0.0-win-x64`. Рядом с `CodexDesk.exe` должны лежать `Engine`, `Modules` и `Onest`. Переноси всю папку вместе.
+Выбери **Извлечь все** и новую папку на локальном диске, где у тебя есть права записи. Открой вложенную папку `CodexDesk-1.0.1-win-x64`. Рядом с `CodexDesk.exe` должны лежать `Engine`, `Modules` и `Onest`. Переноси всю папку вместе.
 
 Для демо открой PowerShell в папке с EXE и выполни
 
