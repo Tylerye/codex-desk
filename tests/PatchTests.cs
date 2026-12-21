@@ -82,7 +82,14 @@ static partial class Tests {
             foreach(var name in Patch.Names.Concat(bindings))Patch.Write(Patch.FileAt(root,name),new byte[]{42});
             Reject(()=>Patch.Replace(root,stage,files,()=>false),"reject failed restart");
             Check(Patch.Names.Concat(bindings).All(name=>File.ReadAllBytes(Patch.FileAt(root,name)).SequenceEqual(new byte[]{42})),"rollback restored old files");
-            Patch.Replace(root,stage,files,()=>!launch || UpdateProcess.Smoke(Patch.FileAt(root,"CodexDesk.exe")));
+            bool cancelled=false;
+            try{Patch.Replace(root,stage,files,()=>{throw new System.ComponentModel.Win32Exception(1223);});}
+            catch(System.ComponentModel.Win32Exception e){cancelled=e.NativeErrorCode==1223;}
+            Check(cancelled,"cancelled Windows consent");
+            Check(Patch.Names.All(name=>File.ReadAllBytes(Patch.FileAt(root,name)).SequenceEqual(new byte[]{42})),
+                "cancelled grant rolls back the update");
+            Patch.Replace(root,stage,files,()=>!launch || (UpdateProcess.Smoke(Patch.FileAt(root,"CodexDesk.exe")) &&
+                GrantRenewal.Renew(root,Guid.NewGuid(),files["Modules/Skydive.Voice.exe"])));
             Check(Patch.Names.All(name=>File.ReadAllBytes(Patch.FileAt(root,name)).SequenceEqual(files[name])),"all files applied");
             Check(bindings.All(name=>File.ReadAllBytes(Patch.FileAt(root,name)).SequenceEqual(new byte[]{42})),"untouched local data");
         }finally{

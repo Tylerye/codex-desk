@@ -10,7 +10,7 @@ using System.Windows;
 
 namespace HarnessPanel {
 // The new front end is the installer. Only start it from bytes authenticated
-// by the installed version. Keep using the current Windows account, without UAC.
+// by the installed version. Only the optional existing voice grant needs UAC.
 internal static class UpdateProcess {
     static string Ready(Guid id){return @"Local\CodexDesk.Update.Ready."+id.ToString("N");}
     static string Acknowledged(Guid id){return @"Local\CodexDesk.Update.Started."+id.ToString("N");}
@@ -83,7 +83,8 @@ internal static class UpdateProcess {
         using(var gate=new Mutex(true,Program.DesktopGate,out first)){
             if(!first)return 7;
             try{
-                Patch.Replace(root,stage,files,()=>Smoke(exe));
+                Patch.Replace(root,stage,files,()=>Smoke(exe) &&
+                    GrantRenewal.Renew(root,id,files["Modules/Skydive.Voice.exe"]));
                 success=true;
             }catch{
                 // If recovery itself failed, preserve the staging area for repair.
@@ -92,6 +93,10 @@ internal static class UpdateProcess {
                     return 8;
                 }
             }finally{gate.ReleaseMutex();}
+        }
+        if(success){
+            try{GrantRenewal.RefreshSetup(root,Release.Hash(files["CodexDesk.exe"]),Release.Hash(files["Modules/Skydive.Voice.exe"]));}
+            catch{ /* Optional first-install tool. Failure must not undo a committed grant. */ }
         }
         using(var ack=new EventWaitHandle(false,EventResetMode.AutoReset,Acknowledged(id)))
         using(var next=Launch(exe,(success?"--patch-done ":"--patch-rolled-back ")+id.ToString("N"))){

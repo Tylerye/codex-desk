@@ -65,6 +65,9 @@ namespace HarnessPanel {
         }
         [MTAThread] static int Main(string[] args){
             try{
+#if SKY_RENEW
+                if(args.Length>0 && args[0]=="--renew-access")return GrantRenewal.Run(args);
+#endif
                 if(args.Length==1 && args[0]=="--layout-test"){
                     VoiceKey.Validate();VoiceAction.Validate();
                     var layouts=VoiceKey.VerifyLayouts();

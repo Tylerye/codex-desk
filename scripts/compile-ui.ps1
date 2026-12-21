@@ -19,6 +19,6 @@ $work=Join-Path $root 'out\obj'
 $manifest=Join-Path $work ('VoiceHashes-'+[Guid]::NewGuid().ToString('N')+'.cs')
 $baseId=& "$PSScriptRoot\base-id.ps1" -Path $dest
 [IO.File]::WriteAllText($manifest, 'internal static class ReleaseRuntime { internal const string Id="'+$baseId+'"; } internal static class VoiceHashes { internal static readonly string[] Values = new string[]{'+($hashes -join ',')+'}; }')
-& "$net\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ /nowarn:0649 "/lib:$net\WPF" /r:WindowsBase.dll /r:PresentationFramework.dll /r:PresentationCore.dll /r:System.Xaml.dll /r:Microsoft.CSharp.dll /r:System.Runtime.Serialization.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.Net.Http.dll "/win32icon:$root\assets\Desk.ico" "/win32manifest:$root\src\Desk.manifest" "/out:$Output" @frontend @tests $manifest
+& "$net\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ /nowarn:0649 "/lib:$net\WPF" /r:WindowsBase.dll /r:PresentationFramework.dll /r:PresentationCore.dll /r:System.Xaml.dll /r:Microsoft.CSharp.dll /r:System.Runtime.Serialization.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.Net.Http.dll "/resource:$root\scripts\skydive-access.ps1,SkySetup" "/win32icon:$root\assets\Desk.ico" "/win32manifest:$root\src\Desk.manifest" "/out:$Output" @frontend @tests $manifest
 if($LASTEXITCODE){throw 'UI compile failed'}
 [IO.File]::Copy("$root\src\Desk.config","$Output.config",$false)

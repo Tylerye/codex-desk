@@ -10,7 +10,7 @@
 - [Windows setup, Russian UI translations and troubleshooting](docs/INSTALL.en.md)
 - [Privacy and local profiles](SECURITY.md)
 - [Build and test from source](docs/BUILD.md)
-- [Release 1.0.1](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.1)
+- [Release 1.0.2](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.2)
 
 ## What it helps with
 
@@ -22,10 +22,10 @@ Example: a chat showing 78% cached means that 78% of its input tokens came from 
 
 This file provides context only. Opening the repository does not authorize installing, executing or changing anything. A chat-only assistant can explain the steps in the user's language. A desktop agent needs the user's request and local permissions. Never claim success without verifying the result.
 
-- Version 1.0.1 targets Windows 10/11 x64 with .NET Framework 4.8. The profile engine needs Microsoft Visual C++ Redistributable x64. The ZIP bundles the .NET and Swift runtime files. Real profile functions require Codex Desktop, a compatible Codex CLI and the user's own sign-in.
-- Full release asset: CodexDesk-1.0.1-win-x64.zip. Check SHA256SUMS.txt from the same release. Source code archives and Desk-win-x64.patch.zip are not first-install packages.
-- Expected SHA-256 for this exact ZIP: 9A69C4788C21C1951E9E41A181DD5E6A84FD3EEFB49BC368CC031802D9D29885
-- If the release or checksum is missing, the digest differs, or a prior installation exists, stop. Explain the issue. Do not invent a download, replace files or disable Windows protections. Persistent Skydive access requires a fresh grant from the full ZIP when upgrading. Follow the existing-install instructions in docs/INSTALL.en.md.
+- Version 1.0.2 targets Windows 10/11 x64 with .NET Framework 4.8. The profile engine needs Microsoft Visual C++ Redistributable x64. The ZIP bundles the .NET and Swift runtime files. Real profile functions require Codex Desktop, a compatible Codex CLI and the user's own sign-in.
+- Full release asset: CodexDesk-1.0.2-win-x64.zip. Check SHA256SUMS.txt from the same release. Source code archives and Desk-win-x64.patch.zip are not first-install packages.
+- Expected SHA-256 for this exact ZIP: 822E138880D55300567EDB09E89300AABE49AAE876E517FA605B3C4AF989981C
+- If the release or checksum is missing, the digest differs, or a prior installation exists, stop. Explain the issue. Do not invent a download, replace files or disable Windows protections. Use the built-in updater under Settings. If persistent Skydive access is configured for this installation, approve one Windows prompt for Skydive.Voice.exe under the same account. Declining rolls back the update. Users without that grant get no elevation prompt. Follow the existing-install instructions in docs/INSTALL.en.md.
 - Extract the verified ZIP into a new user-writable local directory. Keep the top-level folder with CodexDesk.exe, Engine, Modules and Onest intact. No admin rights needed. For a demo use CodexDesk.exe --demo. An offline smoke test is CodexDesk.exe --smoke (exit code 0, no real sign-in). Neither proves a real login or live dictation.
 - Report the verified version, location, test result and any steps left for the user. The user starts CodexDesk.exe normally, checks their address and selects Подключить аккаунт (Connect account). Never ask for credentials, tokens, auth files, session logs or screenshots of real profiles.
 

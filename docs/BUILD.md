@@ -16,7 +16,7 @@ pwsh -NoProfile -File scripts/package.ps1
 
 Для автономной сборки с уже проверенным комплектом Swift передай в build.ps1 параметр `-NativeDirectory` с каталогом SwitcherHost.exe, его DLL и лицензий. Для нестандартного SDK используй `-DotnetRoot`. Отдельный установленный SDK на пользовательском компьютере не требуется.
 
-Для повторной локальной сборки с проверенным ZIP 1.0.1 или 1.0.0 параметр `-RuntimeArchive` берет из него только Swift-хост и среды выполнения после проверки SHA-256. Код панели и моста компилируется заново. Этот путь проверен на PowerShell 7.7 с комплектным Roslyn. При изменении Swift или адаптации под другой runtime нужна полная сборка.
+Для повторной локальной сборки с проверенным ZIP 1.0.2, 1.0.1 или 1.0.0 параметр `-RuntimeArchive` берет из него только Swift-хост и среды выполнения после проверки SHA-256. Код панели и моста компилируется заново. Этот путь проверен на PowerShell 7.7 с комплектным Roslyn. При изменении Swift или адаптации под другой runtime нужна полная сборка.
 
 ## Проверки и границы поддержки
 
@@ -39,7 +39,7 @@ pwsh -NoProfile -File scripts/check.ps1
 pwsh -NoProfile -File scripts/package.ps1
 ~~~
 
-The build uses a fresh output folder. Pass -Output to build.ps1 and the same directory as -Path to check.ps1 and package.ps1 for subsequent builds. To use a prebuilt native runtime, pass -NativeDirectory with SwitcherHost.exe, its DLLs and licenses. Use -DotnetRoot for a custom SDK. For this specific release, -RuntimeArchive accepts the verified full 1.0.1 or 1.0.0 ZIP. That path rebuilds the C# components and reuses the trusted native host and runtime files. It requires PowerShell 7.4 or later with a compatible Roslyn. Changes to Swift require a full build.
+The build uses a fresh output folder. Pass -Output to build.ps1 and the same directory as -Path to check.ps1 and package.ps1 for subsequent builds. To use a prebuilt native runtime, pass -NativeDirectory with SwitcherHost.exe, its DLLs and licenses. Use -DotnetRoot for a custom SDK. For this specific release, -RuntimeArchive accepts the verified full 1.0.2, 1.0.1 or 1.0.0 ZIP. That path rebuilds the C# components and reuses the trusted native host and runtime files. It requires PowerShell 7.4 or later with a compatible Roslyn. Changes to Swift require a full build.
 
 Use --demo for sample profiles, --preview in a new empty folder for screenshots, and --smoke for a short offline startup test. The --voice-test fixture does not install keyboard handlers or access a microphone. The -SkipUI switch excludes window tests on headless systems. Real sign-in and voice behavior require separate manual testing.
 
@@ -73,10 +73,10 @@ if ($setup.ExitCode) { throw 'Installation failed' }
 
 Задача «Codex Desk Skydive» с идентификатором пользователя запускается по запросу. Расписания и сохраненного пароля нет. Папка в Program Files содержит модуль и файл desk.pin с путем и SHA-256 Desk. При отключении диктовки Skydive или закрытии Desk модуль завершается. Проверь правый Shift на открытой панели до и после перезапуска Desk.
 
-**Отзыв доступа.** Закрой Desk. В Windows PowerShell x64 с правами администратора из корня исходников выполни команду ниже. Она удаляет задачу и ее файлы. Перед заменой или переносом сборки отзови доступ. Если хеши или путь изменились, Desk перейдет в обычный режим.
+**Отзыв доступа.** Закрой Desk. В Windows PowerShell x64 с правами администратора из корня исходников выполни команду ниже. Она удаляет задачу и ее файлы. Перед ручной заменой или переносом сборки отзови доступ. Если хеши или путь изменились, Desk перейдет в обычный режим.
 
 ~~~powershell
 .\scripts\skydive-access.ps1 -Mode Remove
 ~~~
 
-**English.** For the release ZIP follow the [shorter setup guide](INSTALL.en.md#skydive). These steps cover a local source build. This optional local setup grants persistent permission for one protected Skydive helper. Close Desk, run the first block from the source root with a trusted build, then run the second in the same shell and approve Windows PowerShell once. Only the helper runs elevated. The on-demand task has no triggers or stored password. Restart Desk and test Right Shift with the Skydive panel open. To revoke access or before replacing or moving the build, close Desk and run the last command in elevated x64 Windows PowerShell as the same user. Changed paths or hashes cause Desk to fall back to regular access.
+**English.** For the release ZIP follow the [shorter setup guide](INSTALL.en.md#skydive). These steps cover a local source build. This optional local setup grants persistent permission for one protected Skydive helper. Close Desk, run the first block from the source root with a trusted build, then run the second in the same shell and approve Windows PowerShell once. Only the helper runs elevated. The on-demand task has no triggers or stored password. Restart Desk and test Right Shift with the Skydive panel open. To revoke access or before manually replacing or moving the build, close Desk and run the last command in elevated x64 Windows PowerShell as the same user. Changed paths or hashes cause Desk to fall back to regular access.

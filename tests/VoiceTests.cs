@@ -6,6 +6,38 @@ using System.Threading.Tasks;
 
 namespace HarnessPanel {
     static partial class Tests {
+        static void CheckGrantReplacement(){
+            string root=Path.Combine(Path.GetTempPath(),"Desk-Grant-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string helper=Path.Combine(root,"Skydive.Voice.exe"),pin=Path.Combine(root,"desk.pin");
+            try{
+                File.WriteAllBytes(helper,new byte[]{1});File.WriteAllBytes(pin,new byte[]{2});
+                foreach(int fail in new[]{1,2,3,0}){
+                    int step=0;
+                    Action probe=()=>{if(++step==fail)throw new IOException();};
+                    bool ok=false;
+                    try{
+                        GrantRenewal.ReplacePair(root,new byte[]{3},new byte[]{4},(a,b)=>probe(),probe);
+                        ok=true;
+                    }catch(IOException){}
+                    Check(ok==(fail==0) && File.ReadAllBytes(helper)[0]==(ok?3:1) &&
+                        File.ReadAllBytes(pin)[0]==(ok?4:2) && Directory.GetFiles(root).Length==2,
+                        "protected pair commit or rollback");
+                }
+                string setup=Path.Combine(root,"Skydive-Access.ps1");
+                string hash=new string('A',64),next=new string('B',64);
+                GrantRenewal.RefreshSetup(root,next,next);
+                Check(!File.Exists(setup),"no setup added");
+                File.WriteAllText(setup,"custom");
+                GrantRenewal.RefreshSetup(root,next,next);
+                Check(File.ReadAllText(setup)=="custom","custom setup preserved");
+                using(var reader=new StreamReader(typeof(GrantRenewal).Assembly.GetManifestResourceStream("SkySetup")))
+                    File.WriteAllText(setup,reader.ReadToEnd().Replace("@@DESK_SHA256@@",hash).Replace("@@VOICE_SHA256@@",hash));
+                GrantRenewal.RefreshSetup(root,next,next);
+                Check(File.ReadAllText(setup).Contains("$builtDesk='"+next+"'") &&
+                    File.ReadAllText(setup).Contains("$builtVoice='"+next+"'"),"setup follows signed binaries");
+            }finally{Directory.Delete(root,true);}
+        }
         public static int Voice(){
             try{
                 VoiceKey.Validate();
@@ -35,6 +67,11 @@ namespace HarnessPanel {
                 string image=typeof(VoiceLink).Assembly.Location;
                 string hash=SkyAccess.Hash(image);
                 Check(SkyAccess.Approved(image,new[]{image,hash}),"pinned Desk");
+                Check(GrantRenewal.ForThisInstall(image,new[]{image,hash}),"existing grant");
+                Check(!GrantRenewal.ForThisInstall(image,new[]{image+".other",hash}) &&
+                      !GrantRenewal.ForThisInstall(image,new[]{image,new string('Z',64)}) &&
+                      !GrantRenewal.ForThisInstall(image,new string[0]),"unrelated or invalid grant");
+                CheckGrantReplacement();
                 Check(!SkyAccess.Approved(image,new[]{image,new string('0',64)}) &&
                       !SkyAccess.Approved(image,new[]{image+".old",hash}) &&
                       !SkyAccess.Approved(image,new string[0]),"reject stale grants");

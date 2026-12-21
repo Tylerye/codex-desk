@@ -113,8 +113,9 @@ partial class Pulse {
         var confirm=ActionButton("pick:update","Обновить",()=>{
             DismissPicker(false);Install(pending);
         },null,true,37);
+        string grant=GrantRenewal.Configured()?"\nWindows попросит подтвердить доступ Skydive. При отказе останется прежняя версия.":"";
         var text=Stack(Para("Обновить до "+pending.version+"?",19,null,600),
-            Space(Para("Скачаю "+Math.Ceiling(pending.length/1024d)+" КБ и перезапущу Desk\nДиктовка на время отключится\nCodex останется открыт",13,art.tone),0,9,0,15),
+            Space(Para("Скачаю "+Math.Ceiling(pending.length/1024d)+" КБ и перезапущу Desk\nДиктовка на время отключится\nCodex останется открыт"+grant,13,art.tone),0,9,0,15),
             Pair(cancel,confirm));
         ShowPicker("release",text,325,cancel,true);
     }

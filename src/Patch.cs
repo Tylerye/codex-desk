@@ -22,7 +22,9 @@ internal sealed class Release {
     internal int length;
     internal string digest,runtime;
     internal byte[] feed;
+#if !SKY_RENEW
     internal bool Compatible{get{return runtime==ReleaseRuntime.Id && runtime!=new string('0',64);}}
+#endif
     internal bool NewerThan(Version local){return version>local;}
     internal static string Hash(byte[] data){
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(data)).Replace("-","");
@@ -47,6 +49,7 @@ internal sealed class Release {
         if(size<1 || size>MaxPatch || v.ToString()!=values[1])throw new InvalidDataException();
         return new Release{version=v,runtime=values[2],length=size,digest=values[4],feed=raw};
     }
+#if !SKY_RENEW
     internal static bool Allowed(Uri uri){
         return uri!=null && uri.IsAbsoluteUri && uri.Scheme=="https" && uri.IsDefaultPort && uri.UserInfo=="" &&
             (uri.Host=="github.com" && uri.AbsolutePath.StartsWith("/Tylerye/codex-desk/releases/",StringComparison.OrdinalIgnoreCase)
@@ -92,6 +95,7 @@ internal sealed class Release {
         var bytes=await Fetch(Releases+"download/v"+version+"/"+PatchName,length,false,token).ConfigureAwait(false);
         Check(bytes);return bytes;
     }
+#endif
     internal void Check(byte[] bytes){
         if(bytes.Length!=length || Hash(bytes)!=digest)throw new InvalidDataException();
     }
@@ -143,6 +147,8 @@ internal static class Patch {
             f.Write(data,0,data.Length);f.Flush(true);
         }
     }
+    internal static string Staging(string root,Guid id){return Path.Combine(root,".desk-patch-"+id.ToString("N"));}
+#if !SKY_RENEW
     internal static Release ReadPackage(string dir,out Dictionary<string,byte[]> files){
         var release=Release.Parse(Read(dir,Release.FeedName,Release.MaxFeed));
         if(!release.Compatible)throw new InvalidDataException();
@@ -185,7 +191,6 @@ internal static class Patch {
             throw;
         }
     }
-    internal static string Staging(string root,Guid id){return Path.Combine(root,".desk-patch-"+id.ToString("N"));}
     internal static void Clean(string root,Guid id,bool success){
         string dir=Staging(root,id);
         try{
@@ -200,5 +205,6 @@ internal static class Patch {
             Directory.Delete(dir,false);
         }catch(IOException){}catch(UnauthorizedAccessException){}
     }
+#endif
 }
 }
