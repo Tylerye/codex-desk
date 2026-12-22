@@ -94,6 +94,10 @@ static partial class Tests {
             probe.Begin(hwnd);w.Click("accounts");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Program.Report("Open accounts = {0}, resizes={1}, moves={2}, steps={3}",probe.changes,probe.sizes,probe.moves,probe.trace);
             Check(probe.changes==1 && probe.sizes==1,"one window change when opening list");
+            w.Click("back");w.Click("limits:1");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            probe.Begin(hwnd);w.Click("accounts");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(probe.changes==1 && probe.sizes==1,"single resize from totals to accounts");
+            Program.Report("Totals to accounts: {0} window change(s), {1}",probe.changes,probe.trace);
             probe.Begin(hwnd);w.Click("manage");w.Click("manage");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Check(probe.changes==0,"stay fixed in management");
             w.Scenario("accounts");w.CheckPlacement();w.accountScroll.ScrollToEnd();w.UpdateLayout();

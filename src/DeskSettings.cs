@@ -27,6 +27,12 @@ namespace HarnessPanel {
 [DataContract] sealed class Selection {
     [DataMember] public string owner,chosen;
     [DataMember] public List<string> folded=new List<string>();
+    internal void Remember(string hash){
+        folded.Remove(hash);folded.Add(hash);Trim();
+    }
+    internal void Trim(){
+        if(folded!=null && folded.Count>128)folded.RemoveRange(0,folded.Count-128);
+    }
 }
 [Flags] enum SettingsSection { Appearance=1, Voice=2, Startup=4, Suggestions=8 }
 [DataContract] sealed class DeskSettings {
@@ -44,6 +50,8 @@ namespace HarnessPanel {
     [DataMember] public string[] keys={"LeftShift","RightShift"};
     [DataMember] public bool[] enabled={false,false};
     [DataMember] public bool pin,placed;
+    // Opt-outs keep tray defaults consistent for pre-1.0.4 settings.
+    [DataMember(EmitDefaultValue=false)] public bool minimizeToTaskbar,exitOnClose,showOnStartup,trayExplained;
     [DataMember(EmitDefaultValue=false)] public bool suggestProfile,preferSmaller;
     [DataMember(EmitDefaultValue=false)] public int warningPercent;
     internal int Warning {get{return warningPercent==10 || warningPercent==20?warningPercent:5;}}
@@ -52,7 +60,7 @@ namespace HarnessPanel {
     [DataMember(EmitDefaultValue=false)] public string lastButton;
     [DataMember] public double left,top;
     [DataMember] public List<Selection> selections=new List<Selection>();
-    public static readonly string[] Names={"Рубин","Янтарь","Нефрит","Графит","Свой градиент","Черный","Linear"};
+    public static readonly string[] Names={"Рубин","Янтарь","Нефрит","Графит","Свой градиент","Черный","Linear","Север"};
     public static readonly string[] Faces={"Onest","Segoe UI","Bahnschrift","Calibri"};
     public static readonly string[] Shapes={"Контур Codex","Терминал","Эмблема ChatGPT"};
     public static readonly string[] Modules={"Codex","Skydive"};
@@ -84,18 +92,30 @@ namespace HarnessPanel {
              x.folded!=null && x.folded.Count<=128 && x.folded.All(Hash));
     }
     public static string FileName(bool demo){
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexDesk",demo?"demo-v1.json":"desk-v1.json");
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexDesk",demo?"demo-v2.json":"desk-v2.json");
     }
     static void Check(string path){
         DeskPaths.RejectLinks(Path.GetDirectoryName(path));
         if(File.Exists(path) && ((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0 || new FileInfo(path).Length>1048576))
             throw new IOException();
     }
-    public static DeskSettings Load(string path){
+    public static DeskSettings Load(string path){return ReadSettings(path,false);}
+    internal static DeskSettings ReadSettings(string path,bool migrate){
         if(path!=null)try{
             Check(path);
+            string name=Path.GetFileName(path);
+            if((name=="desk-v2.json" || name=="demo-v2.json") && !File.Exists(path)){
+                string legacy=Path.Combine(Path.GetDirectoryName(path),name.Replace("-v2","-v1"));
+                Check(legacy);
+                if(File.Exists(legacy)){
+                    // Read-only tools must never migrate a live installation.
+                    if(migrate)File.Copy(legacy,path,false);
+                    else return Load(legacy);
+                }
+            }
             using(var f=File.OpenRead(path)){
                 var obj=(DeskSettings)new DataContractJsonSerializer(typeof(DeskSettings)).ReadObject(f);
+                if(obj!=null && obj.selections!=null)foreach(var item in obj.selections)if(item!=null)item.Trim();
                 if(obj!=null && obj.Valid())return obj;
             }
         }catch{}
@@ -104,6 +124,7 @@ namespace HarnessPanel {
     public bool Save(string path){
         if(path==null)return true;
         try{
+            if(selections!=null)foreach(var item in selections)if(item!=null)item.Trim();
             if(!Valid())return false;
             Check(path);
             Directory.CreateDirectory(Path.GetDirectoryName(path));

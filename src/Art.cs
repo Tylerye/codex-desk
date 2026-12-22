@@ -15,11 +15,11 @@ sealed class Illustration:FrameworkElement {
 }
 sealed class Art {
     internal static readonly CultureInfo Ru=CultureInfo.GetCultureInfo("ru-RU");
-    internal static readonly string[,] Colors={{"FA0736","FF725F"},{"F35C12","FFCC75"},{"009778","83F7C5"},{"697083","E4E1EA"},{"FA0736","FF725F"},{"090909","282828"},{"20212A","4C568A"}};
+    internal static readonly string[,] Colors={{"FA0736","FF725F"},{"F35C12","FFCC75"},{"009778","83F7C5"},{"697083","E4E1EA"},{"FA0736","FF725F"},{"090909","282828"},{"20212A","4C568A"},{"557AFA","4CDECA"}};
     readonly Dictionary<string,Brush> brushes=new Dictionary<string,Brush>();
     static readonly Dictionary<string,Geometry> paths=new Dictionary<string,Geometry>();
     internal readonly string main,shine,ink,tone,dim,accent,edge,wine,film;
-    internal readonly bool light;
+    internal readonly bool light,north;
     internal readonly FontFamily font;
     internal readonly Brush glass,outline,active,band;
     static FontFamily Onest(){return new FontFamily(new Uri(AppDomain.CurrentDomain.BaseDirectory),"./Onest/#Onest");}
@@ -28,19 +28,29 @@ sealed class Art {
     }
     internal Art(Appearance t){
         main=t.palette==4?t.primary:Colors[t.palette,0];shine=t.palette==4?t.shine:Colors[t.palette,1];
-        light=t.light;
+        light=t.light;north=t.palette==7;
         font=Family(t.font);
         ink=light?"231318":"FFFAFB";tone=light?"493638":"E1D3D9";dim=light?"5A4347":"D1BDC7";
-        film=light?"A9FFFFFF":"19FFFFFF";edge=light?"30231B25":"36FFF4FA";
+        film=light?"A9FFFFFF":"19FFFFFF";edge=light?"56392E3A":"48FFF4FA";
         wine=Blend(main,"13000B",.37);
         accent=light?Blend(main,"210316",.36):Blend(main,"FFFFFF",.21);
+        if(north){
+            ink=light?"132844":"F1F6FF";tone=light?"405777":"C1CDE3";
+            dim=light?"4C607D":"AFBED6";accent=light?"145E78":"83EAD8";
+            edge=light?"50304B71":"43CCDFFF";film=light?"BCFFFFFF":"172236";
+            wine=light?"235892":"213C74";
+        }
         string visible=Light(main)<54 && !light?Blend(main,"FFFFFF",.54):main;
         string end=Light(shine)<54 && !light?Blend(shine,"FFFFFF",.36):shine;
         if(light && Light(main)>202)visible=Blend(main,"220015",.66);
         band=Gradient(4,visible,visible,end);
         glass=light?Gradient(75,"CCFFFFFF","84FFFFFF","57FFF9FB"):Gradient(82,"36FFFFFF","1CFFFFFF","12F0E8EF","2BD7CBDB");
         active=light?Gradient(75,"6C"+shine,"45"+main,"A7FFFFFF"):Gradient(75,"64"+main,"42"+wine,"25"+shine);
-        outline=light?Gradient(65,"DCFFFFFF","5AFFFFFF","45261828"):Gradient(55,"B6FFF7FA","3BEED9EB","23FFDDDB","82FFF3F7");
+        if(north){
+            glass=light?Gradient(80,"DCFFFFFF","93F9FCFF"):Gradient(78,"CB1F2E48","B21D2940");
+            active=light?Gradient(70,"CBC1E4FC","B9C1EEE9"):Gradient(75,"CF29487A","CF21515B");
+        }
+        outline=B(light?(north?"65406083":"634B3746"):(north?"62CFDFFF":"61FFF4FA"));
     }
     internal static Color ColorOf(string s){return (Color)ColorConverter.ConvertFromString("#"+s);}
     internal static int Light(string s){var c=ColorOf(s);return (int)(c.R*.2126+c.G*.7152+c.B*.0722);}
@@ -80,7 +90,20 @@ sealed class Art {
         var b=new RadialGradientBrush(ColorOf(c+color),ColorOf("00"+color));
         d.DrawEllipse(b,null,new Point(x,y),r,r);
     }
+    void NorthernSky(DrawingContext d,double w,double h){
+        d.DrawRectangle(light?Gradient(75,"F1F7FF","EBF3FC","F8FAFF"):Gradient(76,"0D172B","0B1221","10182B"),null,new Rect(0,0,w,h));
+        Glow(d,w*.84,0,290,light?"36":"7D","3564E8");
+        Glow(d,0,h,240,light?"27":"4E","5544EC");
+        Glow(d,w,h*.86,260,light?"20":"31","18B8BB");
+        Wave(d,w);
+    }
     internal void Shell(DrawingContext d,double w,double h){
+        if(north)NorthernSky(d,w,h);
+        else LegacyShell(d,w,h);
+        if(w>2 && h>2)d.DrawRoundedRectangle(null,Line(B(light?"44312640":"62FFFFFF"),1),
+            new Rect(.5,.5,w-1,h-1),29.5,29.5);
+    }
+    void LegacyShell(DrawingContext d,double w,double h){
         var rect=new Rect(0,0,w,h);
         d.DrawRectangle(Gradient(72,light?"FFF9FA":"101016",light?"FFF5F6":"0A0911",light?"FBEFF1":"110B12"),null,rect);
         // A continuous, low-contrast sweep across the account grid instead of isolated corner spots.
@@ -98,14 +121,17 @@ sealed class Art {
         }
         Glow(d,-15,h+20,Math.Min(w>550?360:274,h*.65),light?"40":w>550?"88":"B4",main);
         Glow(d,w+45,h+16,186,light?"2A":"3B",main);
+        Wave(d,w);
+    }
+    void Wave(DrawingContext d,double w){
         d.PushTransform(new TranslateTransform(w-426,-5));
-        d.PushOpacity(light?.36:w>550?.58:.85);
+        d.PushOpacity(light?(north?.28:.38):north?(w>550?.34:.47):w>550?.58:.85);
         var mask=new LinearGradientBrush(new GradientStopCollection{
             new GradientStop(ColorOf("63FFFFFF"),0),new GradientStop(System.Windows.Media.Colors.White,.26),
             new GradientStop(ColorOf("E5FFFFFF"),.47),new GradientStop(System.Windows.Media.Colors.Transparent,.82)
         },new Point(0,0),new Point(0,410)){MappingMode=BrushMappingMode.Absolute};
         d.PushOpacityMask(mask);
-        Glow(d,363,108,216,"CA",main);Glow(d,367,91,109,"C9",shine);
+        Glow(d,363,108,216,north?"7B":"CA",main);Glow(d,367,91,109,north?"65":"C9",shine);
         d.DrawGeometry(Gradient(55,"00"+main,"66"+shine,main,wine),null,G("M155 -27 C282 -6 190 96 343 142 Q416 164 463 250 L468 -35Z"));
         d.DrawGeometry(Gradient(110,"99"+wine,main,"D6"+wine,"00"+main),null,G("M229 -22 C260 108 390 29 457 164 L447 -33Z"));
         d.DrawGeometry(Gradient(-39,"00"+main,"27"+main,"EA"+main,wine,main),null,G("M86 250 C249 215 317 185 354 76 Q380 0 442 -21 L457 320 L120 330Z"));

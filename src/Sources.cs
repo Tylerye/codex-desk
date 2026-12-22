@@ -12,8 +12,8 @@ using System.Runtime.Serialization.Json;
 namespace HarnessPanel {
 [DataContract] class WindowLimit { [DataMember] public double? used_percent; [DataMember] public int? window_minutes; [DataMember] public long? resets_at; }
 [DataContract] class Limits { [DataMember] public string limit_id; [DataMember] public WindowLimit primary,secondary; }
-[DataContract] class Usage { [DataMember] public long? input_tokens,cached_input_tokens; }
-[DataContract] class Info { [DataMember] public Usage last_token_usage; [DataMember] public long? model_context_window; }
+[DataContract] class Usage { [DataMember] public long? input_tokens,cached_input_tokens,total_tokens; }
+[DataContract] class Info { [DataMember] public Usage last_token_usage,total_token_usage; [DataMember] public long? model_context_window; }
 [DataContract] class Counter { [DataMember] public Info info; [DataMember] public Limits rate_limits; }
 class Row {
     public string id,projectKey,project,title,model,effort;
@@ -22,7 +22,8 @@ class Row {
     public DateTime lastEvent;
     public DateTime time;
     public bool started,finished;
-    public long? input,window,cache;
+    public long? input,window,cache,taskTokens;
+    internal bool taskChecked;
     public double? five,week,month;
     public int monthDays;
     public DateTime? monthReset;
@@ -71,7 +72,7 @@ class Snapshot {
         rows.Add(r);
     }
 }
-static class Counters {
+static partial class Counters {
     static readonly byte[] Tail=new byte[524288];
     static readonly DataContractJsonSerializer Decoder=new DataContractJsonSerializer(typeof(Counter));
     // Match only the fixed event header. Never deserialize a session or message.
@@ -401,11 +402,24 @@ static class Source {
                 if(r.weekReset<=now)r.week=null;
                 if(r.monthReset<=now)r.month=null;
                 if(r.time<now.AddMinutes(-20)){r.five=null;r.week=null;r.month=null;}
-                result.MergeQuota(r);
+                // A chat event does not establish the current workspace. Only use the profile cache for quotas.
                 if(!r.finished || r.id==selected)result.rows.Add(r);
                 else if(latestFinished==null || r.lastEvent>latestFinished.lastEvent)latestFinished=r;
             }
             if(result.rows.Count==0 && latestFinished!=null)result.rows.Add(latestFinished);
+            // At most one deeper counter scan per poll, even with many finished chats.
+            var chosen=result.rows.FirstOrDefault(r=>r.id==selected) ??
+                result.rows.Where(r=>!r.finished && !r.quiet).OrderByDescending(r=>r.lastEvent).FirstOrDefault() ??
+                result.rows.OrderByDescending(r=>r.lastEvent).FirstOrDefault();
+            if(chosen!=null && !chosen.taskChecked && (chosen.input.HasValue || chosen.finished && !chosen.aborted)){
+                var entry=cache[chosen.id];
+                var current=all.First(t=>t.Id==chosen.id);
+                if(current.File==entry.path && SafeFile(home,entry.path)){
+                    chosen.taskTokens=entry.row.taskTokens=Counters.TaskTotal(entry.path,entry.length,entry.stamp,chosen.time,since,now,chosen.input.HasValue?null:chosen);
+                    entry.row.input=chosen.input;entry.row.cache=chosen.cache;entry.row.window=chosen.window;entry.row.time=chosen.time;
+                    entry.row.taskChecked=true;
+                }
+            }
             if(result.rows.Count>0)result.status=null;
             return result;
         }

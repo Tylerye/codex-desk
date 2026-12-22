@@ -27,16 +27,30 @@ public struct CredentialIdentity: CodexIdentityReading {
     static func decode(_ data: Data) throws -> AccountIdentity? {
         do {
             let credential = try JSONDecoder().decode(Credential.self, from: data)
-            guard let tokens = credential.tokens else { return nil }
+            guard data.count <= 524288, credential.auth_mode == nil || credential.auth_mode == "chatgpt",
+                  let tokens = credential.tokens,
+                  valid(tokens.access_token), valid(tokens.refresh_token), valid(tokens.id_token),
+                  tokens.account_id == nil || valid(tokens.account_id) else { throw CodexClientError.identityUnavailable }
             let claims = try tokens.id_token.map(decodeClaims)
+            if let explicit = nonempty(tokens.account_id), let embedded = nonempty(claims?.auth?.chatgpt_account_id),
+               explicit != embedded { throw CodexClientError.identityUnavailable }
             guard let accountID = nonempty(tokens.account_id) ?? nonempty(claims?.auth?.chatgpt_account_id) else {
                 return nil
             }
-            return AccountIdentity(accountID: accountID, email: nonempty(claims?.email))
+            guard valid(accountID), accountID.utf16.count <= 1024,
+                  let email = claims?.email, valid(email), email.utf16.count <= 320 else {
+                throw CodexClientError.identityUnavailable
+            }
+            return AccountIdentity(accountID: accountID, email: email)
         } catch {
             // Decoder diagnostics may contain credential contents. Expose only the failure category.
             throw CodexClientError.identityUnavailable
         }
+    }
+
+    private static func valid(_ value: String?) -> Bool {
+        guard let value, !value.isEmpty else { return false }
+        return value.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.union(.controlCharacters)) == nil
     }
 
     private static func nonempty(_ value: String?) -> String? {
@@ -46,7 +60,7 @@ public struct CredentialIdentity: CodexIdentityReading {
 
     private static func decodeClaims(_ token: String) throws -> Claims {
         let parts = token.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3 else { throw CodexClientError.identityUnavailable }
+        guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty }) else { throw CodexClientError.identityUnavailable }
         var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
@@ -54,10 +68,12 @@ public struct CredentialIdentity: CodexIdentityReading {
         return try JSONDecoder().decode(Claims.self, from: data)
     }
 
-    private struct Credential: Decodable { let tokens: Tokens? }
+    private struct Credential: Decodable { let auth_mode: String?; let tokens: Tokens? }
     private struct Tokens: Decodable {
         let account_id: String?
         let id_token: String?
+        let access_token: String
+        let refresh_token: String
     }
     private struct Claims: Decodable {
         let email: String?

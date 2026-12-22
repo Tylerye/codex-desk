@@ -34,6 +34,7 @@ static class Program {
             s.Add(new Row{id="thread"+i,projectKey=scenario=="loose"?"":project,project=project,
                 title=scenario=="loose"?"Выбрать название приложения":names[i],model=i==1?"GPT-6.2 Sol":"GPT-6.3 Astra",
                 effort=new[]{"Medium","High","High","Low"}[i],time=now.AddSeconds(-8-i*6),input=n,window=i==1?380000:475000,
+                taskTokens=n.HasValue?(long?)new long[]{1248390,82736,316585,625442}[i]:null,
                 cache=n*new int[]{78,51,45,91}[i]/100,finished=scenario=="done"||scenario=="loose",five=72,week=54,
                 fiveReset=now.AddMinutes(81),weekReset=now.AddDays(4)});
         }
@@ -56,7 +57,12 @@ static class Program {
     static int Run(string[] args){
         string mode=args.Length>0?args[0]:"";
         if(mode==Startup.Watch || mode==Startup.Next){
-            if(!Startup.WaitForClient(mode==Startup.Next))return 0;
+            long original=0;
+            if(mode==Startup.Next){
+                if(args.Length==1)original=ClientWindow.RunningSince();
+                else if(args.Length!=2 || !long.TryParse(args[1],out original) || original<0)return 2;
+            }
+            if(!Startup.WaitForClient(original))return 0;
             return OpenWindow(mode,args);
         }
         if(mode=="--export-icon"){
@@ -65,6 +71,7 @@ static class Program {
             return 0;
         }
         if(mode=="--apply-patch")return UpdateProcess.Apply(args);
+        if(mode=="--offline-patch-test")return Tests.OfflinePatch();
         if(mode=="--rehearse-patch" && args.Length==2)return Tests.Rehearse(args[1]);
         if(mode=="--verify-patch" && args.Length==2)return Patch.Verify(args[1]);
         if(mode=="--test")return Tests.Run();
@@ -113,14 +120,19 @@ static class Program {
         bool watch=mode==Startup.Watch || mode==Startup.Next;
         if(!installed && !watch && mode!="" && mode!="--demo" && mode!="--smoke")return 2;
         bool demo=mode=="--demo" || mode=="--smoke";
-        string suffix=demo?".Demo":"";
+        string suffix=mode=="--smoke"?".Smoke."+Guid.NewGuid().ToString("N"):demo?".Demo":"";
+        // A test build must not activate a different copy's demo or the live Desk.
+        if(mode=="--demo" && args.Length>1 && args[1]=="tour")
+            suffix+="."+DeskSettings.Opaque(DeskPaths.AppRoot.ToUpperInvariant()).Substring(0,16);
         bool first;
         using(var gate=new Mutex(true,DesktopGate+suffix,out first))
         using(var activate=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\CodexDesk.Activate.1"+suffix)){
             if(!first){if(mode=="" || mode=="--demo")activate.Set();return 3;}
             if(!demo){Startup.StopWaiting();ShellIdentity.Initialize();}
             var app=new Application();
-            var win=new Pulse(demo,demo && args.Length>1?args[1]:"",mode=="--smoke",!demo,mode!="--smoke");
+            var win=new Pulse(demo,demo && args.Length>1?args[1]:"",mode=="--smoke",!demo,mode!="--smoke" && !(demo && args.Length>1 && args[1]=="tour"));
+            win.startHidden=watch && !win.settings.showOnStartup;
+            if(win.startHidden){win.ShowActivated=false;win.Opacity=0;}
             if(installed)win.Loaded+=(o,e)=>{
                 bool ok=mode=="--patch-done";
                 UpdateProcess.Finish(finished,ok);
@@ -128,7 +140,7 @@ static class Program {
             };
             var listen=ThreadPool.RegisterWaitForSingleObject(activate,(obj,timeout)=>{
                 if(!win.Dispatcher.HasShutdownStarted)win.Dispatcher.BeginInvoke(new Action(()=>{
-                    win.WindowState=WindowState.Normal;win.Activate();
+                    win.RestoreDesk();
                 }));
             },null,Timeout.Infinite,false);
             if(mode=="--smoke"){
@@ -136,7 +148,7 @@ static class Program {
                 clock.Tick+=(o,e)=>{clock.Stop();win.Close();};clock.Start();
             }
             bool ending=false;
-            app.SessionEnding+=(o,e)=>ending=true;
+            app.SessionEnding+=(o,e)=>{ending=true;win.exitRequested=true;};
             try{
                 int result=app.Run(win);
                 if(!demo && !ending && result==0 && !win.installing)Startup.WaitAfterClose();

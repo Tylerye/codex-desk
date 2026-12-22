@@ -9,9 +9,20 @@ using System.Windows.Automation;
 namespace HarnessPanel {
 partial class Pulse {
     Grid picker;
+    Art previewArt;
+    TextBox colorInput;
+    void PreviewTheme(string origin,string value){
+        if(origin!="primary" && origin!="shine")return;
+        var draft=settings.theme.Copy();
+        if(origin=="primary")draft.primary=value;else draft.shine=value;
+        previewArt=new Art(draft);
+        backdrop.InvalidateVisual();
+    }
     string pickerOrigin;
     void DismissPicker(bool focus){
         if(picker==null)return;
+        colorInput=null;
+        if(previewArt!=null){previewArt=null;backdrop.InvalidateVisual();}
         root.Children.Remove(picker);picker=null;
         stage.IsEnabled=true;
         foreach(string id in controls.Keys.Where(k=>k.StartsWith("pick:")).ToList())controls.Remove(id);
@@ -88,6 +99,8 @@ partial class Pulse {
             DismissPicker(true);changed(value);
         },null,true,36);
         var cancel=ActionButton("pick:cancel","Отмена",()=>DismissPicker(true),null,false,36);
+        bool theme=origin=="primary" || origin=="shine";
+        var strip=theme?new Border{Height=10,CornerRadius=new CornerRadius(5),Margin=new Thickness(0,0,0,10)}:null;
         var plane=new Grid{Height=126,Cursor=Cursors.Cross};
         var hue=new Grid{Height=16,Cursor=Cursors.Hand};
         var marker=new Border{BorderBrush=Brushes.White,BorderThickness=new Thickness(2),CornerRadius=new CornerRadius(7),
@@ -106,7 +119,14 @@ partial class Pulse {
             tint.Background=Art.Gradient(0,"FFFFFF",Hsv(angle,1,1));
             marker.RenderTransform=new TranslateTransform(Math.Max(0,plane.ActualWidth-14)*sat,(1-brightness)*112);
             handle.RenderTransform=new TranslateTransform(Math.Max(0,hue.ActualWidth-7)*angle/360,0);
-            if(DeskSettings.Hex(value))preview.Background=new SolidColorBrush(Art.ColorOf(value));
+            if(DeskSettings.Hex(value)){
+                preview.Background=new SolidColorBrush(Art.ColorOf(value));
+                if(theme && colorInput==hex){
+                    PreviewTheme(origin,value);
+                    strip.Background=Art.Gradient(0,previewArt.main,previewArt.shine);
+                    apply.Background=Art.Gradient(60,Art.Blend(previewArt.main,"101326",.65),Art.Blend(previewArt.shine,"101326",.45));
+                }
+            }
             apply.IsEnabled=DeskSettings.Hex(value);
             apply.Opacity=apply.IsEnabled?1:.48;
         };
@@ -135,7 +155,9 @@ partial class Pulse {
             target.MouseLeftButtonUp+=(o,e)=>{target.ReleaseMouseCapture();e.Handled=true;};
         }
         ShowPicker(origin,Stack(Space(Txt(title=="Свой"?"Цвет значка":title,16,null,600),1,0,0,11),
-            plane,Space(hue,0,11,0,12),fields,Space(Pair(cancel,apply),0,12)),300,hex,true);
+            strip,plane,Space(hue,0,11,0,12),fields,Space(Pair(cancel,apply),0,12)),300,hex,true);
+        colorInput=hex;
+        if(theme)picker.Background=art.B("26040A17");
         fromText();hex.SelectAll();
     }
     internal static string Hsv(double hue,double s,double v){

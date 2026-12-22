@@ -38,6 +38,7 @@ internal static class DesktopProcessTree
                     pinnedHandles.Add(PinForExitVerification(child));
                     // Parent PIDs in a snapshot can refer to an older process with a reused PID.
                     if (child.HasExited || child.StartTime < parentStarted) continue;
+                    DesktopController.CheckOwner(child);
                     processes.Add(child);
                     included.Add(id);
                     child = null;
@@ -62,6 +63,11 @@ internal static class DesktopProcessTree
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, int processId);
+
+    internal static void VerifyNoLateChildren(HashSet<int> pinned,IEnumerable<(int Id,int Parent)>? snapshot=null){
+        if((snapshot??ReadParentProcessIds()).Any(p=>pinned.Contains(p.Parent) && !pinned.Contains(p.Id)))
+            throw new IOException("A new Desktop child is still running. Close Desktop manually before switching.");
+    }
 
     private static List<(int Id, int Parent)> ReadParentProcessIds()
     {

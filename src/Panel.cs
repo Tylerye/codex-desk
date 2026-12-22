@@ -19,7 +19,7 @@ partial class Pulse:Window {
     internal readonly bool demo,snapshotMode;
     readonly string settingsPath;
     readonly DispatcherTimer refresh=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
-    readonly DispatcherTimer sync=new DispatcherTimer{Interval=TimeSpan.FromMinutes(3)};
+    readonly DispatcherTimer sync=new DispatcherTimer{Interval=TimeSpan.FromMinutes(1)};
     readonly DispatcherTimer save=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(280)};
     WindowPlacement placement;
     bool closed,reading,automatic,movePending,dragging,again,closing;
@@ -30,43 +30,76 @@ partial class Pulse:Window {
     internal string lastSummary;
     internal string quotaProblem;
     bool copyLogin;
+    bool tour;
+    void RenewExamples(){
+        if(!tour || !demo)return;
+        var now=DateTime.UtcNow;
+        foreach(var slot in state.profiles.slots){
+            slot.measured=now;slot.age="только что";
+            if(slot.fiveReset<=now)slot.fiveReset=now.AddHours(3);
+            if(slot.weekReset<=now)slot.weekReset=now.AddDays(3);
+        }
+        state.data.UseActiveQuota(state.profiles,now);
+    }
     internal Pulse(bool simulation,string scenario="",bool capture=false,bool auto=true,bool persist=false){
         demo=simulation;snapshotMode=capture;automatic=auto&&!simulation;
         settingsPath=persist?DeskSettings.FileName(demo):null;
-        settings=DeskSettings.Load(settingsPath);
+        settings=DeskSettings.ReadSettings(settingsPath,true);
+        if(demo && scenario=="tour")settings.theme=new Appearance{palette=7,font=1};
         WindowStyle=WindowStyle.None;AllowsTransparency=true;Background=Brushes.Transparent;ResizeMode=ResizeMode.NoResize;
-        Title="Codex Desk";ShowInTaskbar=true;Width=414;Height=420;Topmost=!capture && settings.pin;
+        Title=demo?"Codex Desk "+Release.Current+" (демо)":"Codex Desk";ShowInTaskbar=true;Width=414;Height=420;Topmost=!capture && settings.pin;
         if(capture){ShowActivated=false;ShowInTaskbar=false;Opacity=0;}
         pinDelay.Tick+=(o,e)=>FlushPin();
         InitLayout();
+        tour=demo && !snapshotMode && scenario=="tour";
         if(demo)Scenario(scenario);
         else InitVoice();
         SourceInitialized+=(o,e)=>{
             if(snapshotMode)return;
-            if(!demo)UpdateTaskbar();
+            UpdateTaskbar();
             placement=new WindowPlacement(this,settings);
             HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(WindowMessage);
             Draw();
         };
+        bool initialized=false;
         Loaded+=(o,e)=>{
+            if(initialized)return;
+            initialized=true;
+            InitTray();
+            if(startHidden){
+                HideDesk();
+                if(!snapshotMode){Opacity=1;ShowActivated=true;}
+            }
             if(!snapshotMode && demo)Draw();
             if(!demo){CheckLogin();StartVoice();ConfigureUpdates();Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(ReadyTaskbar));}
         };
         refresh.Tick+=(o,e)=>Poll();
-        sync.Tick+=(o,e)=>{if(automatic && CanSync(state.working!=Operation.None,reading,
+        if(tour)sync.Start();
+        sync.Tick+=(o,e)=>{
+            if(tour && state.page!=Screen.Confirm){
+                RenewExamples();
+                if(!inTray && state.page==Screen.Home){Quotas();ResizePanel();}
+            }
+            UpdateTray();if(automatic && CanSync(state.working!=Operation.None,reading,
             state.page==Screen.Confirm||state.page==Screen.Error,closed) && state.identity.Connected)Begin(Operation.Refresh,true);};
         save.Tick+=(o,e)=>SaveNow();
         StateChanged+=(o,e)=>{
-            if(WindowState==WindowState.Minimized){refresh.Stop();if(voiceTimer!=null)voiceTimer.Stop();StopMotion();}
-            else if(WindowState==WindowState.Normal && IsLoaded){
+            if(WindowState==WindowState.Minimized){refresh.Stop();if(voiceTimer!=null)voiceTimer.Stop();StopMotion();
+                if(ShouldHide(tray!=null,exitRequested,installing,settings.minimizeToTaskbar))
+                    Dispatcher.BeginInvoke(new Action(()=>{if(WindowState==WindowState.Minimized)HideDesk();}));
+            }
+            else if(!inTray && WindowState==WindowState.Normal && IsLoaded){
                 QueuePlacement(false);
                 if(!demo){Schedule();Poll();ResumeVoiceStatus();}
             }
         };
         Closing+=(o,e)=>{
+            if(ShouldHide(tray!=null,exitRequested,installing,settings.exitOnClose)){
+                e.Cancel=true;Dispatcher.BeginInvoke(new Action(HideDesk));return;
+            }
             if(installing && !allowPatchExit){e.Cancel=true;return;}
             if(state.working!=Operation.None){
-                closing=true;e.Cancel=true;
+                exitRequested=true;closing=true;e.Cancel=true;
                 if(cancelLogin!=null)cancelLogin.Cancel();
                 Stage("Завершаю операцию");return;
             }
@@ -77,7 +110,7 @@ partial class Pulse:Window {
             if(!demo && !snapshotMode)ShellIdentity.Clear(new WindowInteropHelper(this).Handle);
             EndVoice();
         };
-        Closed+=(o,e)=>{closed=true;refresh.Stop();sync.Stop();save.Stop();StopMotion();};
+        Closed+=(o,e)=>{closed=true;DisposeTray();refresh.Stop();sync.Stop();save.Stop();StopMotion();};
         Deactivated+=(o,e)=>DismissPicker(false);
         PreviewKeyDown+=(o,e)=>{if(e.Key==Key.Tab || e.Key==Key.Left || e.Key==Key.Right || e.Key==Key.Up || e.Key==Key.Down)InputMode(true);};
         PreviewKeyDown+=KeyPressed;
@@ -101,14 +134,17 @@ partial class Pulse:Window {
         movePending=true;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{
             movePending=false;
-            if(closed || dragging || WindowState!=WindowState.Normal)return;
+            if(closed || inTray || dragging || WindowState!=WindowState.Normal)return;
             placement.Moved();if(remember)SaveSoon();Draw();
         }));
     }
     void SaveSoon(){if(settingsPath!=null){save.Stop();save.Start();}}
     void SaveNow(){
         save.Stop();
-        if(!settings.Save(settingsPath)){state.notice="Не удалось сохранить настройки";ShowNotice();UpdateRange();}
+        if(!settings.Save(settingsPath)){
+            state.notice="Настройки действуют только до выхода. Проверь доступ к папке Desk";
+            ShowNotice();UpdateRange();ResizePanel();
+        }
     }
     void KeyPressed(object sender,KeyEventArgs e){
         if(installing || changingKeys){e.Handled=true;return;}
@@ -155,7 +191,9 @@ partial class Pulse:Window {
             case Screen.Settings:state.page=state.settingsFrom;break;
             case Screen.Error:case Screen.Confirm:
                 if(!state.identity.Connected){state.page=Screen.Welcome;state.pending=Operation.None;CheckLogin();return;}
-                state.pending=Operation.None;state.page=Screen.Accounts;state.error=null;state.target=null;
+                state.pending=Operation.None;state.error=null;state.target=null;
+                if(state.fromHome){state.fromHome=false;Navigate(false);return;}
+                state.page=Screen.Accounts;
                 Draw();Schedule();return;
             case Screen.Accounts:
                 if(state.manage){state.manage=false;state.forwardManage=true;UpdateActions();return;}
@@ -166,7 +204,7 @@ partial class Pulse:Window {
     }
     void Schedule(){
         refresh.Stop();
-        if(!demo && !closed && WindowState==WindowState.Normal && state.identity.Connected){
+        if(!demo && !closed && !inTray && WindowState==WindowState.Normal && state.identity.Connected){
             refresh.Interval=TimeSpan.FromSeconds(state.page==Screen.Accounts?10:5);
             refresh.Start();
         }
@@ -177,7 +215,7 @@ partial class Pulse:Window {
     internal void Scenario(string name){
         if(!demo)throw new InvalidOperationException();
         state.Clear(DateTime.MinValue);state.notice=state.error=null;state.pending=Operation.None;
-        state.manage=false;state.page=Screen.Home;anchor=focusedSlot=Guid.Empty;rowOffset=homeOffset=0;
+        allLimits=false;state.fromHome=false;state.manage=false;state.page=Screen.Home;anchor=focusedSlot=Guid.Empty;rowOffset=homeOffset=0;
         bool welcome=name=="welcome"||name=="missing";
         state.profiles=Program.ExampleProfiles(welcome?0:name=="six"?6:10);
         state.identity=new Identity{label="studio@example.com",active=welcome?Guid.Empty:state.Current.id,code=name=="missing"?28:0};
@@ -187,6 +225,18 @@ partial class Pulse:Window {
             state.identity=new Identity{code=47,expected=state.Current.id,key=new string('A',64),
                 existing=saved?state.profiles.slots[1].id:Guid.Empty,label=saved?state.profiles.slots[1].email:"work@example.com"};
             state.page=Screen.Welcome;return;
+        }
+        if(name=="tour"){
+            state.profiles=Program.ExampleProfiles(7);
+            var personal=state.profiles.slots[0];
+            var business=state.profiles.slots[1];
+            business.email=personal.email;
+            business.plan="Business";
+            business.five=95;business.week=98;
+            personal.conflict=business.conflict=true;
+            personal.workspace=DeskSettings.Opaque("demo-personal");
+            business.workspace=DeskSettings.Opaque("demo-business");
+            name="advice";
         }
         if(welcome)state.page=Screen.Welcome;
         else{
@@ -259,15 +309,15 @@ partial class Pulse:Window {
     }
     void UpdateHome(Snapshot snapshot){
         string previous=Signature(state.data);
-        state.Apply(snapshot,settings.For(state.identity.active));
-        if(previous!=Signature(snapshot) || readout==null && snapshot.rows.Count!=0){Draw();return;}
-        bool had=adviceStamp!=null;Readout();Quotas();if(had!=(adviceStamp!=null))ResizePanel();
+        state.Apply(snapshot,settings.For(state.identity.active));UpdateTray();
+        if(controls.ContainsKey("limits:0")!=(state.profiles.slots.Length>1) || !allLimits && (previous!=Signature(snapshot) || readout==null && snapshot.rows.Count!=0)){Draw();return;}
+        bool had=adviceStamp!=null;Readout();Quotas();if(allLimits || had!=(adviceStamp!=null))ResizePanel();
     }
     static string Signature(Snapshot data){
-        return String.Join("\n",data.rows.Select(x=>x.id+"|"+x.title+"|"+x.projectKey+"|"+x.project+"|"+x.finished+"|"+x.quiet+"|"+x.aborted+"|"+x.input.HasValue))+"#"+data.status;
+        return String.Join("\n",data.rows.Select(x=>x.id+"|"+x.title+"|"+x.projectKey+"|"+x.project+"|"+x.finished+"|"+x.quiet+"|"+x.aborted+"|"+x.input.HasValue+"|"+x.taskTokens.HasValue))+"#"+data.status;
     }
     async void Poll(){
-        if(demo || closed || !state.identity.Connected || state.Locked || WindowState!=WindowState.Normal ||
+        if(demo || closed || inTray || !state.identity.Connected || state.Locked || WindowState!=WindowState.Normal ||
             (state.page!=Screen.Home && state.page!=Screen.Accounts))return;
         if(reading){again=true;return;}
         reading=true;
@@ -290,7 +340,7 @@ partial class Pulse:Window {
                 var data=!mismatch && screen==Screen.Home?source.Get(list,boundary,selected):null;
                 return new {list,data,stamp=before,mismatch=mismatch||Profiles.Stamp()!=before};
             });
-            if(closed || epoch!=state.epoch || state.Locked || screen!=state.page || WindowState==WindowState.Minimized)return;
+            if(closed || inTray || epoch!=state.epoch || state.Locked || screen!=state.page || WindowState==WindowState.Minimized)return;
             if(result.mismatch){
                 if(state.working!=Operation.None)return;
                 InvalidateSession(DateTime.UtcNow);recheck=true;return;
@@ -314,6 +364,7 @@ partial class Pulse:Window {
     }
     void Begin(Operation op,bool background=false){
         if(closed || installing || state.working!=Operation.None || op==Operation.None)return;
+        if(op==Operation.Add && state.profiles.slots.Length>=Profiles.Capacity){Stage(Profiles.Status(50,false));return;}
         if(op==Operation.Connect && ((!state.identity.New && !state.identity.Recoverable) || state.page!=Screen.Welcome))return;
         if(op!=Operation.Refresh && op!=Operation.Connect && (state.pending!=op || state.page!=Screen.Confirm))return;
         if(op!=Operation.Connect && (!state.identity.Connected || state.Current==null || state.Current.id!=state.identity.active))return;
@@ -326,7 +377,7 @@ partial class Pulse:Window {
         state.profiles=profiles;state.identity=identity;
         state.data.status=Source.Waiting;
         state.data.UseActiveQuota(profiles,DateTime.UtcNow);
-        state.page=Screen.Home;state.forwardList=true;state.forwardManage=false;
+        allLimits=false;state.page=Screen.Home;state.forwardList=true;state.forwardManage=false;
         state.pending=Operation.None;state.manage=false;state.target=null;
         state.verified=true;state.notice=null;
     }
@@ -345,12 +396,17 @@ partial class Pulse:Window {
         if(add)cancelLogin=new CancellationTokenSource();
         var token=add?cancelLogin.Token:CancellationToken.None;
         if(mutation){refresh.Stop();state.notice="Проверяю профиль";Draw();}
+        else if(allLimits && !inTray && state.page==Screen.Home){if(!background){state.notice=null;ShowNotice();}Quotas();ResizePanel();}
         else if(accountScroll!=null){state.notice="Обновляю лимиты";UpdateActions();}
         try{
             await Dispatcher.Yield(DispatcherPriority.Background);
             int code=0;
             Session after;
             if(demo && !testTransport){
+                if(op==Operation.Refresh){
+                    foreach(var slot in state.profiles.slots)slot.measured=DateTime.UtcNow;
+                    RenewExamples();
+                }
                 if(simulateFailure)code=14;
                 else if(add){
                     var n=state.profiles.slots.Length+1;
@@ -366,7 +422,8 @@ partial class Pulse:Window {
                 after=new Session{profiles=state.profiles,login=new Identity{active=state.Current.id,label=state.Current.email}};
             }else{
                 Action<string> stage=message=>Dispatcher.BeginInvoke(new Action(()=>{
-                    if(!closed && state.working==op && generation==state.epoch && !background && !closing)Stage(message);
+                    if(!closed && state.working==op && generation==state.epoch && !background && !closing &&
+                       !(op==Operation.Refresh && allLimits && state.page==Screen.Home))Stage(message);
                 }));
                 Action<Guid> verified=active=>{
                     if(!connect && !change)return;
@@ -380,7 +437,7 @@ partial class Pulse:Window {
                 };
                 code=await Task.Run(()=>Profiles.Request(connect?Guid.Empty:id,recover?from.expected:from.active,
                     target==null?null:target.email,testTransport,stage,add,remove,token,connect&&!recover,
-                    from.key,verified,operationResult,recover,add && copyLogin));
+                    from.key,verified,operationResult,recover,add && copyLogin,target==null?null:target.workspace,remove && target!=null && target.invalid,target==null?null:target.ticket));
                 lastSummary=operationResult.Summary;
                 if(closed)return;
                 if(testTransport){
@@ -433,10 +490,19 @@ partial class Pulse:Window {
                 }
                 state.notice=code==40?"Добавление отменено":add?"Профиль сохранен":"Профиль удален";
                 state.page=Screen.Accounts;state.manage=false;state.pending=Operation.None;state.target=null;
+            }else if(allLimits && state.page==Screen.Home){
+                if(!background)state.notice=null;
             }else if(!background || state.page==Screen.Accounts){
                 state.notice=code!=0?Profiles.Status(code,false):demo?"Лимиты обновлены":operationResult.Summary??"Лимиты обновлены";
             }
             if(mutation && code==0)quotaProblem=operationResult.Problem;
+            if(!demo && (op==Operation.Refresh || operationResult.Summary!=null))
+                state.refreshFloor=code==0?DateTime.MinValue:start;
+            if(inTray){
+                state.profiles=after.profiles;
+                state.data.UseActiveQuota(after.profiles,DateTime.UtcNow);
+                return;
+            }
             if(!early && mutation)Draw();
             else if(state.page==Screen.Accounts)RefreshCards(after.profiles);
             else{
@@ -449,15 +515,23 @@ partial class Pulse:Window {
             state.notice=null;Draw();
         }finally{
             if(cancelLogin!=null){cancelLogin.Dispose();cancelLogin=null;}
-            state.working=Operation.None;state.verified=false;
+            if(inTray && state.identity.Connected && (state.page==Screen.Error || state.page==Screen.Confirm)){
+                trayError=state.error;
+                state.page=state.fromHome?Screen.Home:Screen.Accounts;
+                state.pending=Operation.None;state.target=null;state.manage=false;state.fromHome=false;
+            }
+            state.working=Operation.None;state.verified=false;UpdateTray();
             if(!closed){
                 if(closing)Close();
                 else{
-                    if(state.page==Screen.Welcome || state.page==Screen.Error)Draw();
-                    if(accountScroll!=null){UpdateActions();ResizePanel();}
-                    if(state.page==Screen.Home && adviceHost!=null){RefreshAdvice();ResizePanel();}
+                    if((tour || automatic) && state.identity.Connected)sync.Start();
+                    if(!inTray && (state.page==Screen.Welcome || state.page==Screen.Error))Draw();
+                    if(!inTray && accountScroll!=null){UpdateActions();ResizePanel();}
+                    if(!inTray && state.page==Screen.Home && quotaHost!=null){
+                        if(allLimits)Quotas();else RefreshAdvice();
+                        ResizePanel();
+                    }
                     Schedule();
-                    if(automatic && state.identity.Connected)sync.Start();
                     if(!demo && state.page==Screen.Home)Poll();
                 }
             }

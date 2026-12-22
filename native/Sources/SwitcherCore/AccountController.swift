@@ -81,11 +81,14 @@ open class AccountController {
         }
     }
 
+    public private(set) var pollID = UUID() { didSet { onChange?() } }
+
     public func refreshWeeklyUsage() {
         if isBackgroundUsageRefreshEnabled {
             scheduleNextWeeklyUsageRefresh()
         }
         guard !isMutating, usageRefreshTask == nil else { return }
+        pollID = UUID()
         usageRefreshTask = Task { [weak self] in
             guard let self else { return }
             await self.performWeeklyUsageRefresh()
@@ -114,7 +117,7 @@ open class AccountController {
         backgroundUsageRefreshInterval = interval
         isBackgroundUsageRefreshEnabled = true
         await start()
-        refreshWeeklyUsage()
+        if activeIdentityConfirmed { refreshWeeklyUsage() }
     }
 
     public func stopBackgroundUsageRefresh() {
@@ -159,7 +162,10 @@ open class AccountController {
                     do {
                         let home = await store.profileHome(id: account.id)
                         try Task.checkCancellation()
-                        return .success(account.id, try await codex.readWeeklyUsage(profileHome: home))
+                        try await store.validateSavedProfile(account)
+                        let usage = try await codex.readWeeklyUsage(profileHome: home)
+                        try await store.validateSavedProfile(account)
+                        return .success(account.id, usage)
                     } catch {
                         return .failure(account.id, error.localizedDescription)
                     }
@@ -170,11 +176,13 @@ open class AccountController {
                 switch result {
                 case let .success(id, usage):
                     guard let account = accounts.first(where: { $0.id == id }) else { continue }
-                    usageStates[id] = .loaded(usage)
                     do {
-                        try await store.cacheWeeklyUsage(usage, profileID: id)
+                        try await store.cacheWeeklyUsage(usage, profileID: id, pollID: pollID)
+                        usageStates[id] = .loaded(usage)
                     } catch {
+                        usageStates[id] = .unavailable(error.localizedDescription)
                         showError(error)
+                        continue
                     }
                     await observeResetExpiry(profile: account, usage: usage)
                 case let .failure(id, message):
@@ -194,7 +202,7 @@ open class AccountController {
         guard !isMutating else { return }
         isMutating = true
         await cancelUsageRefresh()
-        defer { isMutating = false; refreshWeeklyUsage() }
+        defer { isMutating = false; if activeAccountID == id { refreshWeeklyUsage() } }
         do {
             try await syncActiveIdentity()
             guard id != activeAccountID else { return }
@@ -228,6 +236,7 @@ open class AccountController {
     }
 
     public func addAccount() {
+        guard accounts.count < 100 else { return }
         guard !isMutating, !isAddingAccount else { return }
         visibleError = nil
         isAddingAccount = true
@@ -244,6 +253,7 @@ open class AccountController {
     }
 
     private func performAddAccount() async {
+        await cancelUsageRefresh()
         let id = UUID()
         do {
             let home = try await store.createProfileDirectory(id: id)
@@ -288,14 +298,14 @@ open class AccountController {
         } catch { showError(error) }
     }
 
-    public func removeAccount(id: UUID) async {
+    public func removeAccount(id: UUID, damaged: Bool = false, proof: String?) async {
         guard !isMutating else { return }
         isMutating = true
         await cancelUsageRefresh()
         defer { isMutating = false; refreshWeeklyUsage() }
         do {
             try await syncActiveIdentity()
-            try await store.removeAccount(id: id)
+            try await store.removeAccount(id: id, damaged: damaged, proof: proof)
             apply(try await store.loadRegistry())
             usageStates[id] = nil
         } catch {

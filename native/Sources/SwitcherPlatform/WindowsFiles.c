@@ -3,6 +3,15 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <sddl.h>
+#include <bcrypt.h>
+
+int switcher_digest(const void *bytes, size_t count, unsigned char *output) {
+    BCRYPT_ALG_HANDLE algorithm = NULL;
+    if (count > UINT32_MAX || BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0) return 0;
+    NTSTATUS result = BCryptHash(algorithm, NULL, 0, (PUCHAR)bytes, (ULONG)count, output, 32);
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    return result >= 0;
+}
 #include <aclapi.h>
 #include <objbase.h>
 #include <wchar.h>
@@ -56,6 +65,26 @@ static DWORD private_descriptor(PSECURITY_DESCRIPTOR *descriptor, int directory)
         ? ERROR_SUCCESS : GetLastError();
     LocalFree(sid); free(user); CloseHandle(token); return error;
 }
+
+uint32_t switcher_file_status(const char *name) {
+    wchar_t *path = wide_path(name);
+    if (!path) return ERROR_INVALID_NAME;
+    DWORD error = check_path(path);
+    if (!error && GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) error = GetLastError();
+    free(path);
+    return error;
+}
+
+// Exclusive across sessions. Never open or remove a pre-existing file.
+void *switcher_lock(const char *name) {
+    wchar_t *path = wide_path(name);
+    if (!path) return NULL;
+    HANDLE h = check_path(path) ? INVALID_HANDLE_VALUE :
+        CreateFileW(path, DELETE, 0, NULL, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    free(path);
+    return h == INVALID_HANDLE_VALUE ? NULL : h;
+}
+void switcher_unlock(void *handle) { CloseHandle(handle); }
 
 uint32_t switcher_check_path(const char *utf8_path) {
     wchar_t *path = wide_path(utf8_path);

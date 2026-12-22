@@ -6,6 +6,10 @@ using Microsoft.Win32.SafeHandles;
 
 namespace CodexAccountSwitcher.Core;
 
+internal sealed class ForeignDesktopException : IOException {
+    public ForeignDesktopException():base("Close Codex in the other Windows session first."){}
+}
+
 public sealed record DesktopInstallation(string Executable, string? AppUserModelId = null);
 
 public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstallation>> discover)
@@ -39,7 +43,7 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try { await process.WaitForExitAsync(timeout.Token); }
-        catch { if (!process.HasExited) process.Kill(entireProcessTree: true); throw; }
+        catch { if (!process.HasExited) process.Kill(); throw; }
         var json = await output; await errors;
         if (process.ExitCode != 0) throw new IOException("Could not inspect the Codex Desktop installation.");
         if (!string.IsNullOrWhiteSpace(json))
@@ -57,6 +61,29 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
         throw new FileNotFoundException("Codex Desktop was not found. Install Codex Desktop before switching.");
     }
 
+    [DllImport("advapi32.dll",SetLastError=true)]
+    static extern bool OpenProcessToken(SafeProcessHandle process,uint access,out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token);
+
+    internal static bool SameOwner(int session,int current,bool equalUser)=>session==current && equalUser;
+    internal static void CheckOwner(Process process){
+        using var self=Process.GetCurrentProcess();
+        using var handle=OpenProcess(0x1000,false,process.Id);
+        if(handle.IsInvalid || !OpenProcessToken(handle,8,out var token))throw new ForeignDesktopException();
+        using(token)
+        using(var user=new System.Security.Principal.WindowsIdentity(token.DangerousGetHandle()))
+        using(var current=System.Security.Principal.WindowsIdentity.GetCurrent()){
+            if(!SameOwner(process.SessionId,self.SessionId,user.User!=null && current.User!=null && user.User.Equals(current.User)))
+                throw new ForeignDesktopException();
+        }
+    }
+
+    internal static bool SelectDesktop(bool? matches,Action ownerCheck){
+        if(!matches.HasValue)throw new IOException("Cannot identify Desktop process.");
+        if(!matches.Value)return false;
+        ownerCheck();
+        return true;
+    }
+
     private static List<Process> FindDesktopProcesses(DesktopInstallation installation)
     {
         var result = new List<Process>();
@@ -64,16 +91,19 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
         {
             try
             {
-                if (!process.HasExited && MatchesInstallation(process, installation))
-                { result.Add(process); continue; }
+                if (!process.HasExited){
+                    if(SelectDesktop(MatchesInstallation(process,installation),()=>CheckOwner(process))){result.Add(process);continue;}
+                }
             }
+            catch (IOException){process.Dispose();foreach(var match in result)match.Dispose();throw;}
             catch (System.ComponentModel.Win32Exception)
             {
                 process.Dispose();
                 foreach (var match in result) match.Dispose();
                 throw new IOException("Could not inspect a matching Desktop process. Close Codex Desktop manually before switching.");
             }
-            catch (InvalidOperationException) { }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            catch { process.Dispose();foreach(var match in result)match.Dispose();throw; }
             process.Dispose();
         }
         return result;
@@ -86,7 +116,9 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
             ReadApplicationUserModelId(process) is { } actualAppUserModelId)
             return string.Equals(actualAppUserModelId, expectedAppUserModelId, StringComparison.OrdinalIgnoreCase);
 
-        return string.Equals(process.MainModule?.FileName, installation.Executable, StringComparison.OrdinalIgnoreCase);
+        var path=process.MainModule?.FileName;
+        if(string.IsNullOrWhiteSpace(path))throw new IOException("Unknown Desktop executable.");
+        return string.Equals(path, installation.Executable, StringComparison.OrdinalIgnoreCase);
     }
 
     [DllImport("kernel32.dll",SetLastError=true)]
@@ -97,11 +129,13 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
         if(query.IsInvalid)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         uint length = 0;
         var result = GetApplicationUserModelId(query, ref length, null);
-        if (result != ErrorInsufficientBuffer || length == 0) return null;
+        if (result is 15700 or 15703) return null; // No package or application identity
+        if (result != ErrorInsufficientBuffer || length == 0) throw new System.ComponentModel.Win32Exception(result);
 
         var value = new StringBuilder((int)length);
         result = GetApplicationUserModelId(query, ref length, value);
-        return result == ErrorSuccess ? value.ToString() : null;
+        if (result != ErrorSuccess || value.Length==0) throw new System.ComponentModel.Win32Exception(result);
+        return value.ToString();
     }
 
     public Task CloseAsync(CancellationToken cancellationToken) => CloseAsync(cancellationToken, TimeSpan.FromSeconds(30));
@@ -116,14 +150,14 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
         try
         {
             if (processes.Count == 0) return;
-            // Keep handles to descendants as well: Kill(true) and waiting for the root alone
+            // Keep handles to verified descendants as well. Waiting for the root alone
             // do not guarantee its app-server children have exited before auth.json changes.
             DesktopProcessTree.IncludeDescendants(processes, pinnedHandles);
             cancellationToken.ThrowIfCancellationRequested();
             foreach (var process in processes)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                try { if (!process.HasExited) process.Kill(); }
                 catch (InvalidOperationException) when (process.HasExited) { }
                 catch (System.ComponentModel.Win32Exception) when (process.HasExited) { }
             }
@@ -134,7 +168,11 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
                 var remaining = FindDesktopProcesses(installation);
                 var count = remaining.Count;
                 foreach (var process in remaining) process.Dispose();
-                if (count == 0 && processes.All(process => process.HasExited)) return;
+                if (count == 0 && processes.All(process => process.HasExited)) {
+                    // Handles still pin the original IDs. Never kill a child first seen after shutdown.
+                    DesktopProcessTree.VerifyNoLateChildren(processes.Select(p=>p.Id).ToHashSet());
+                    return;
+                }
                 if (stopwatch.Elapsed > exitTimeout)
                     throw new TimeoutException($"Codex Desktop or its child processes did not exit within {exitTimeout.TotalSeconds:g} seconds. Close them manually before switching; the account was not changed.");
                 await Task.Delay(200, cancellationToken);

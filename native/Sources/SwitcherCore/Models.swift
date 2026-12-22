@@ -129,7 +129,9 @@ public struct UsageCacheEntry: Codable, Equatable, Sendable {
     public let usage: WeeklyUsage
     public let fetchedAt: Date
 
-    public init(profileID: UUID, usage: WeeklyUsage, fetchedAt: Date) {
+    public let pollID: UUID?
+    public init(profileID: UUID, usage: WeeklyUsage, fetchedAt: Date, pollID: UUID? = nil) {
+        self.pollID = pollID
         self.profileID = profileID; self.usage = usage; self.fetchedAt = fetchedAt
     }
 }
@@ -182,7 +184,7 @@ public struct AccountIdentity: Equatable, Sendable {
             if let expectedEmail = profile.email, let actualEmail = email {
                 return expectedEmail.caseInsensitiveCompare(actualEmail) == .orderedSame
             }
-            return true
+            return false
         }
         // Known workspace IDs must never merge with an email-only profile.
         guard profile.accountID == nil, accountID == nil else { return false }

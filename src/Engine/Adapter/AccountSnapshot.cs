@@ -14,6 +14,7 @@ public sealed record Preferences(string Language = "system", bool ShowsMenuBarPe
 public sealed record AccountSnapshot(AccountRow[] Accounts, Guid? ActiveAccountID, Preferences Settings,
     bool IsMutating, bool IsAddingAccount, bool ActiveIdentityConfirmed, string? Error, Dictionary<string, string> Strings)
 {
+    public Guid PollID { get; init; }
     public static AccountSnapshot Empty { get; } = new([], null, new(), false, false, true, null, []);
     public string Text(string key) => Strings.GetValueOrDefault(key, key);
     public static JsonSerializerOptions JsonOptions { get; } = new() { PropertyNameCaseInsensitive = true };

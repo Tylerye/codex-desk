@@ -24,7 +24,7 @@ partial class Pulse {
         Put(row,Txt(title,compact?15:17,null,600));
         if(click!=null){
             var b=Put(row,Btn("reset",command,Txt(command,compact?11.5:12.5,art.accent,500),click,31,10,false),1);
-            b.Padding=new Thickness(6,0,6,0);
+            b.Template=textAction;b.Padding=new Thickness(6,0,6,0);
         }
         return Space(row,5,0,5,5);
     }
@@ -90,7 +90,8 @@ partial class Pulse {
             SettingsGroup(SettingsSection.Appearance,"Оформление",AppearanceOptions),
             SettingsGroup(SettingsSection.Voice,"Диктовка",VoiceOptions),
             SettingsGroup(SettingsSection.Startup,"Запуск и обновления",SystemOptions),
-            SettingsGroup(SettingsSection.Suggestions,"Подсказки на главной",AdviceSettings));
+            SettingsGroup(SettingsSection.Suggestions,"Подсказки на главной",AdviceSettings),
+            Space(Support("settingsContact"),0,10,0,2));
     }
     FrameworkElement SettingsGroup(SettingsSection key,string title,Func<UIElement> content){
         bool open=settings.IsOpen(key);
@@ -100,7 +101,7 @@ partial class Pulse {
         var arrow=Put(head,art.Icon("right",15,art.tone));
         arrow.RenderTransformOrigin=new Point(.5,.5);
         if(open)arrow.RenderTransform=new RotateTransform(90);
-        Put(head,Txt(title,compact?14.5:16,null,600),1);
+        Put(head,Txt(title,compact?14:15.5,null,600),1);
         if(!open && key==SettingsSection.Suggestions && settings.suggestProfile)
             Put(head,Txt(settings.Warning+"%",12,art.accent,600),2);
         if(!open && key==SettingsSection.Startup){
@@ -108,7 +109,7 @@ partial class Pulse {
             UpdateStatus();
         }
         var block=Stack(row);
-        var toggle=Put(row,Btn(id,title,Space(head,open?2:10,0,12),()=>{
+        var toggle=Put(row,Btn(id,title,Space(head,4,0,8),()=>{
             if(changingKeys || installing)return;
             double scroll=viewport.VerticalOffset;
             int sectionIndex=((StackPanel)block.Parent).Children.IndexOf(block);
@@ -120,34 +121,36 @@ partial class Pulse {
                 scroll=Math.Min(top,Math.Max(scroll,top+expanded.ActualHeight-viewport.ViewportHeight));
             }
             viewport.ScrollToVerticalOffset(scroll);
-        },open?32:40,15,!open));
+        },open?38:42,10,false));
+        toggle.Template=textAction;
         AutomationProperties.SetItemStatus(toggle,open?"Развернуто":"Свернуто");
-        Hint(toggle,(open?"Свернуть ":"Развернуть ")+title);
         if(open && key==SettingsSection.Appearance){
-            var reset=Put(row,Btn("reset","Сбросить тему",Txt("Сбросить тему",compact?11.5:12.5,art.accent,500),
+            var reset=Put(row,Btn("reset","Сбросить тему",Txt("Сбросить тему",compact?12:13,art.accent,500),
                 ()=>ConfirmReset(false),31,10,false),1);
+            reset.Template=textAction;
             reset.Padding=new Thickness(6,0,6,0);
         }
         if(open)block.Children.Add(content());
-        return Space(block,0,key==SettingsSection.Appearance?0:7);
+        else block.Children.Add(new Border{Background=art.B(art.edge),Height=1,Margin=new Thickness(5,0,5,0)});
+        return Space(block,0,key==SettingsSection.Appearance?0:4);
     }
     UIElement AppearanceOptions(){
         var theme=settings.theme;
         var tones=Line();
-        foreach(int i in new[]{0,1,2,3,6,5,4}){
+        foreach(int i in new[]{0,1,2,7,3,6,5,4}){
             int key=i;
             bool custom=key==4,chosen=theme.palette==key;
             Brush fill=custom?(chosen?Art.Gradient(56,theme.primary,theme.shine):art.glass):Art.Gradient(56,Art.Colors[i,0],Art.Colors[i,1]);
             var c=Swatch("tone:"+key,DeskSettings.Names[i],fill,chosen,()=>{
                 if(theme.palette==key && !settings.marks.Any(x=>x.own))return;
                 theme.palette=key;SaveTheme("tone:"+key);
-            },compact?22:25);
+            },compact?20:panelWidth<400?23:25);
             if(custom){
                 c.Content=Center(art.Icon("pipette",compact?15:17,chosen?(Art.Light(theme.primary)>166?"211720":"FFFFFF"):art.ink));
                 Hint(c,"Свой градиент");
             }
             AutomationProperties.SetItemStatus(c,chosen?"Выбрано":"");
-            tones.Children.Add(Space(c,compact?4:6));
+            tones.Children.Add(Space(c,compact?3:panelWidth<400?5:6));
         }
         UIElement inks=null;
         if(theme.palette==4){
@@ -163,9 +166,16 @@ partial class Pulse {
         face.Width=compact?144:155;
         var preview=Line(art.Logo(settings.marks[0],21),Space(art.Logo(settings.marks[1],21),7,0,8),art.Icon("right",14));
         var change=Btn("icons","Значки",Option("Значки",preview,36),OpenIcons,41,10,false);
+        change.Template=textAction;
         var options=Stack(Option("Светлая тема",Toggle("light","Светлая тема",theme.light,v=>{theme.light=v;SaveTheme("light");})),
             Option("Палитра",tones),inks,Option("Шрифт",face),change);
-        return Glass(Space(options,compact?10:14,4,compact?10:14,4),19);
+        return SettingsBody(options);
+    }
+    Border SettingsBody(FrameworkElement body){
+        var panel=Glass(Space(body,compact?11:15,6,compact?11:15,6),16);
+        panel.BorderBrush=art.B(art.edge);
+        panel.Background=art.B(art.light?"C4FFFFFF":art.north?"C01B2940":"951D1C26");
+        return panel;
     }
     UIElement VoiceOptions(){return VoiceOptions(false);}
     FrameworkElement VoiceOptions(bool welcome){
@@ -200,11 +210,8 @@ partial class Pulse {
         if(welcome)return Glass(Space(Stack(Txt("Диктовка",14,null,600),
             Space(Txt("По умолчанию выключена",12,art.tone,400,true),0,2,0,4),
             voice),12,10,12,5),18);
-        return Stack(
-            Glass(Space(voice,compact?10:14,4,compact?10:14,4),19),
-            Space(Para(demo?"В демо микрофон выключен":
-                "Для Codex открой чат, для Skydive покажи панель\nКоротко нажми и отпусти клавишу\nЧтобы сменить ее, нажми на название",12,art.tone),2,7,2,0),
-            Support("voiceSupport"));
+        if(!demo)voice.Children.Add(Space(Txt("Коротко нажми клавишу в чате Codex или в открытой панели Skydive",12,art.tone,400,true),0,4,0,6));
+        return SettingsBody(voice);
     }
     void ConfirmReset(bool symbols){
         var cancel=ActionButton("pick:cancel","Отмена",()=>DismissPicker(true),null,false,37);

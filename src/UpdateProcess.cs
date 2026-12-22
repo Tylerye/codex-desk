@@ -23,6 +23,7 @@ internal static class UpdateProcess {
     }
     internal static void Prepare(Release release,byte[] data,CancellationToken token){
         if(Elevated() || !release.Compatible || !release.NewerThan(Release.Current))throw new InvalidOperationException();
+        if(!VerifyEngine(DeskPaths.AppRoot))throw new InvalidDataException("runtime");
         var files=Patch.Unpack(release,data);
         var root=DeskPaths.AppRoot;
         var id=Guid.NewGuid();
@@ -55,9 +56,32 @@ internal static class UpdateProcess {
             }
         }catch{Patch.Clean(root,id,false);throw;}
     }
+    static bool Probe(string exe,string args){
+        try{
+            using(var p=Launch(exe,args)){
+                if(p.WaitForExit(15000))return p.ExitCode==0;
+                try{p.Kill();p.WaitForExit(2000);}catch{}
+                return false;
+            }
+        }catch{return false;}
+    }
+    internal static bool VerifyEngine(string root){
+        var dir=Path.Combine(root,"Engine");
+        var dotnet=Path.Combine(dir,"dotnet","dotnet.exe");
+        var engine=Path.Combine(dir,"DeskEngine.dll");
+        if(!File.Exists(dotnet) || !File.Exists(engine) || !File.Exists(Path.Combine(dir,"DeskEngine.runtimeconfig.json")))return false;
+        // Reject malformed managed images before handing them to the CLR.
+        try{
+            if(System.Reflection.AssemblyName.GetAssemblyName(engine).Name!="DeskEngine")return false;
+        }catch(BadImageFormatException){return false;}
+         catch(IOException){return false;}
+         catch(UnauthorizedAccessException){return false;}
+        return Probe(dotnet,"\""+engine+"\" --verify-runtime");
+    }
     internal static bool Smoke(string exe){
-        foreach(var op in new[]{"--test","--voice-test","--smoke"}){
-            using(var p=Launch(exe,op))if(!p.WaitForExit(15000) || p.ExitCode!=0)return false;
+        if(!VerifyEngine(Path.GetDirectoryName(exe)))return false;
+        foreach(var op in new[]{"--pipe-test","--test","--voice-test","--smoke"}){
+            if(!Probe(exe,op))return false;
         }
         return true;
     }

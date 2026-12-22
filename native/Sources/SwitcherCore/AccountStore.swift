@@ -9,10 +9,12 @@ import SwitcherPlatform
 public protocol AccountStoring: Sendable {
     func loadRegistry() async throws -> AccountRegistry
     func profile(id: UUID) async throws -> AccountProfile
+    func validateSavedProfile(_ profile: AccountProfile) async throws
     func activeCredentialExists() async -> Bool
     func clearActiveCredential() async throws
     func activeCodexHome() async -> URL
-    func saveCurrentCredential() async throws
+    func savedVersion(id: UUID) async throws -> Data
+    func saveCurrentCredential(expected: Data) async throws
     func activateTargetCredential(id: UUID) async throws
     func restoreActiveCredential(id: UUID) async throws
     func commitActiveAccountID(_ id: UUID) async throws
@@ -25,14 +27,51 @@ public actor AccountStore: AccountStoring {
     private let fileManager: FileManager
     private let legacyBaseURL: URL?
     private var registry: AccountRegistry?
+    private var registryBytes: Data?
+    private var holdingLock = false
+
+    // Only a missing leaf is recoverable. Missing parents, ACL errors and links fail closed.
+    private func existingBytes(_ url: URL) throws -> Data? {
+        try checkPath(url)
+        #if os(Windows)
+        let status = switcher_file_status(url.path)
+        if status == 2 { return nil } // ERROR_FILE_NOT_FOUND
+        guard status == 0 else { throw windowsError(status) }
+        #else
+        if !fileManager.fileExists(atPath: url.path) { return nil }
+        #endif
+        return try readChecked(url)
+    }
+
+    private func withRegistryLock<T>(_ work: () throws -> T) throws -> T {
+        if holdingLock { return try work() }
+        #if os(Windows)
+        guard let lock = switcher_lock(baseURL.appending(path: ".desk-registry.lock").path) else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        defer { switcher_unlock(lock) }
+        #endif
+        holdingLock = true
+        defer { holdingLock = false }
+        return try work()
+    }
+
+    private func verifyRegistry() throws {
+        guard try existingBytes(accountsURL) == registryBytes else { throw AccountStoreError.activeCredentialMismatch }
+    }
+    private var initialImportAllowed: Bool
+    private let importProof: String?
     private var usageCache: UsageCache?
 
     public init(
         baseURL: URL? = nil,
         legacyBaseURL: URL? = nil,
         activeHomeURL: URL? = nil,
+        initialImportAllowed: Bool = false, importProof: String? = nil,
         fileManager: FileManager = .default
     ) {
+        self.initialImportAllowed = initialImportAllowed
+        self.importProof = importProof
         self.fileManager = fileManager
         #if os(Windows)
         let applicationSupportURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["LOCALAPPDATA"]
@@ -109,20 +148,39 @@ public actor AccountStore: AccountStoring {
             registry = .empty
             return .empty
         }
-        var loaded = try Self.decoder.decode(AccountRegistry.self, from: readChecked(accountsURL))
-        var changed = false
-        for index in loaded.accounts.indices where loaded.accounts[index].accountID == nil {
-            let profile = loaded.accounts[index]
-            if let identity = try CredentialIdentity.read(from: profileHome(id: profile.id)) {
-                if let expected = profile.email, let actual = identity.email,
-                   expected.caseInsensitiveCompare(actual) != .orderedSame {
+        let bytes = try readChecked(accountsURL)
+        var loaded = try Self.decoder.decode(AccountRegistry.self, from: bytes)
+        registryBytes = bytes
+        if loaded.accounts.contains(where: { $0.accountID == nil }) {
+            try withRegistryLock {
+                try verifyRegistry()
+                var checked: [(URL, Data)] = []
+                for index in loaded.accounts.indices where loaded.accounts[index].accountID == nil {
+                    let profile = loaded.accounts[index]
+                    let url = profileHome(id: profile.id).appending(path: "auth.json")
+                    let data = try readChecked(url)
+                    guard let saved = try CredentialIdentity.decode(data), let email = saved.email,
+                          let address = profile.email, email.caseInsensitiveCompare(address) == .orderedSame else {
+                        throw AccountStoreError.activeCredentialMismatch
+                    }
+                    loaded.accounts[index].accountID = saved.accountID
+                    checked.append((url, data))
+                }
+                guard let active = loaded.accounts.first(where: { $0.id == loaded.activeAccountID }),
+                      let live = try CredentialIdentity.read(from: activeHomeURL), live.matches(active),
+                      Set(loaded.accounts.map(\.id)).count == loaded.accounts.count else {
                     throw AccountStoreError.activeCredentialMismatch
                 }
-                loaded.accounts[index].accountID = identity.accountID
-                changed = true
+                for row in loaded.accounts {
+                    let identity = AccountIdentity(accountID: row.accountID, email: row.email)
+                    guard loaded.accounts.filter({ identity.matches($0) }).count == 1 else { throw AccountStoreError.duplicateAccount }
+                }
+                for (url, data) in checked {
+                    guard try readChecked(url) == data else { throw AccountStoreError.activeCredentialMismatch }
+                }
+                try saveRegistry(loaded)
             }
         }
-        if changed { try saveRegistry(loaded) }
         registry = loaded
         return loaded
     }
@@ -150,11 +208,12 @@ public actor AccountStore: AccountStoring {
         return loaded
     }
 
-    public func cacheWeeklyUsage(_ usage: WeeklyUsage, profileID: UUID, fetchedAt: Date = Date()) throws {
+    public func cacheWeeklyUsage(_ usage: WeeklyUsage, profileID: UUID, fetchedAt: Date = Date(), pollID: UUID? = nil) throws {
         let registry = try loadRegistry()
-        guard registry.accounts.contains(where: { $0.id == profileID }) else { return }
+        guard let expected = registry.accounts.first(where: { $0.id == profileID }) else { return }
+        try validateSavedProfile(expected)
         var cache = try loadUsageCache()
-        let entry = UsageCacheEntry(profileID: profileID, usage: usage, fetchedAt: fetchedAt)
+        let entry = UsageCacheEntry(profileID: profileID, usage: usage, fetchedAt: fetchedAt, pollID: pollID)
         if let index = cache.entries.firstIndex(where: { $0.profileID == profileID }) {
             cache.entries[index] = entry
         } else {
@@ -217,13 +276,18 @@ public actor AccountStore: AccountStoring {
     }
 
     private func importProfile(_ profile: AccountProfile, credential: Data) throws {
-        let home = try createProfileDirectory(id: profile.id)
-        try secureAtomicWrite(credential, to: home.appending(path: "auth.json"))
-
         var current = try loadRegistry()
-        current.accounts.append(profile)
-        current.activeAccountID = profile.id
-        try saveRegistry(current)
+        guard current.accounts.count < 100 else { throw AccountStoreError.duplicateAccount }
+        let home = try createProfileDirectory(id: profile.id)
+        do {
+            try secureAtomicWrite(credential, to: home.appending(path: "auth.json"))
+            current.accounts.append(profile)
+            current.activeAccountID = profile.id
+            try saveRegistry(current)
+        } catch {
+            try discardUnregisteredProfile(id: profile.id)
+            throw error
+        }
     }
 
     public func addProfile(_ profile: AccountProfile) throws {
@@ -231,10 +295,11 @@ public actor AccountStore: AccountStoring {
         guard fileManager.fileExists(atPath: authURL.path) else {
             throw AccountStoreError.targetCredentialMissing
         }
+        try validateSavedProfile(profile)
         try restrictPermissions(authURL, directory: false)
         var current = try loadRegistry()
         let identity = AccountIdentity(accountID: profile.accountID, email: profile.email)
-        guard !current.accounts.contains(where: { identity.matches($0) }) else {
+        guard current.accounts.count < 100, !current.accounts.contains(where: { identity.matches($0) }) else {
             throw AccountStoreError.duplicateAccount
         }
         current.accounts.append(profile)
@@ -247,13 +312,50 @@ public actor AccountStore: AccountStoring {
         if fileManager.fileExists(atPath: directory.path) { try removeProfileDirectory(directory) }
     }
 
-    private func registerActiveIdentity(_ identity: AccountIdentity, credential bytes: Data) throws {
+    // The confirmation binds the exact registry (including the workspace), row and file.
+    private func verifyProof(_ proof: String?, id: UUID, data: Data?) throws {
+        #if os(Windows)
+        func digest(_ bytes: Data) throws -> String {
+            var output = [UInt8](repeating: 0, count: 32)
+            guard bytes.withUnsafeBytes({ switcher_digest($0.baseAddress, $0.count, &output) }) == 1
+                else { throw AccountStoreError.activeCredentialMismatch }
+            return output.map { String(format: "%02X", $0) }.joined()
+        }
+        guard let registryBytes, let proof else { throw AccountStoreError.activeCredentialMismatch }
+        let file = try data.map(digest) ?? "-"
+        let expected = try digest(registryBytes) + ":" + id.uuidString + ":" + file
+        guard expected == proof else { throw AccountStoreError.activeCredentialMismatch }
+        #endif
+    }
+
+    // Only an absent file or the known empty placeholder is safe to discard.
+    private func placeholder(_ data: Data?) -> Bool {
+        guard let data else { return true }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?.isEmpty == true
+    }
+
+    private func registerActiveIdentity(_ identity: AccountIdentity, credential bytes: Data, confirmed: Bool) throws {
         let current = try loadRegistry()
-        if let profile = current.accounts.first(where: { identity.matches($0) }) {
+        try verifyRegistry()
+        let matches = current.accounts.filter { identity.matches($0) }
+        guard matches.count <= 1 else { throw AccountStoreError.duplicateAccount }
+        if let profile = matches.first {
+            guard profile.email == nil || identity.email != nil else { throw AccountStoreError.activeCredentialMismatch }
             let destination = profileHome(id: profile.id).appending(path: "auth.json")
-            if try readChecked(destination) != bytes { try secureAtomicWrite(bytes, to: destination) }
+            let previous = try existingBytes(destination)
+            if confirmed && (importProof != nil || current.activeAccountID != profile.id || placeholder(previous)) {
+                try verifyProof(importProof, id: profile.id, data: previous)
+            }
+            if previous != bytes {
+                if let previous, let saved = try? CredentialIdentity.decode(previous) {
+                    guard saved.matches(profile) else { throw AccountStoreError.activeCredentialMismatch }
+                } else if !confirmed || !placeholder(previous) { throw AccountStoreError.targetCredentialMissing }
+                guard try existingBytes(destination) == previous else { throw AccountStoreError.activeCredentialMismatch }
+                try secureAtomicWrite(bytes, to: destination)
+            }
             if current.activeAccountID != profile.id { try commitActiveAccountID(profile.id) }
         } else {
+            guard importProof == nil || !confirmed else { throw AccountStoreError.activeCredentialMismatch }
             let candidate = AccountProfile(id: UUID(), displayName: identity.suggestedDisplayName,
                 email: identity.email, accountID: identity.accountID, createdAt: Date(), lastUsedAt: Date())
             try importProfile(candidate, credential: bytes)
@@ -262,23 +364,30 @@ public actor AccountStore: AccountStoring {
 
     /// The live login determines the active profile. Identify and save the same credential bytes.
     public func syncActiveCredential() throws -> AccountRegistry {
-        var current = try loadRegistry()
+        let allowRegistration = initialImportAllowed
+        initialImportAllowed = false
+        let current = try loadRegistry()
         guard activeCredentialExists() else {
-            if current.activeAccountID != nil {
-                current.activeAccountID = nil
-                try saveRegistry(current)
-            }
+            guard current.accounts.isEmpty else { throw AccountStoreError.activeCredentialMissing }
             return current
         }
         let bytes = try readChecked(activeHomeURL.appending(path: "auth.json"))
         guard let identity = try CredentialIdentity.decode(bytes) else {
             throw CodexClientError.identityUnavailable
         }
-        try registerActiveIdentity(identity, credential: bytes)
+        if !allowRegistration {
+            guard let active = current.accounts.first(where: { $0.id == current.activeAccountID }),
+                  identity.matches(active) else { throw AccountStoreError.activeCredentialMismatch }
+        }
+        try withRegistryLock { try registerActiveIdentity(identity, credential: bytes, confirmed: allowRegistration) }
         return try loadRegistry()
     }
 
-    public func removeAccount(id: UUID) throws {
+    public func removeAccount(id: UUID, damaged: Bool = false, proof: String?) throws {
+        try withRegistryLock { try removeLocked(id: id, damaged: damaged, proof: proof) }
+    }
+
+    private func removeLocked(id: UUID, damaged: Bool, proof: String?) throws {
         var current = try loadRegistry()
         guard current.activeAccountID != id else {
             throw AccountStoreError.cannotRemoveActiveAccount
@@ -286,20 +395,35 @@ public actor AccountStore: AccountStoring {
         guard current.accounts.contains(where: { $0.id == id }) else {
             throw AccountStoreError.profileNotFound
         }
+        try verifyRegistry()
+        let target = try profile(id: id)
+        let url = profileHome(id: id).appending(path: "auth.json")
+        let before = try existingBytes(url)
+        try verifyProof(proof, id: id, data: before)
+        if let before, let identity = try? CredentialIdentity.decode(before) {
+            guard !damaged, identity.matches(target) else { throw AccountStoreError.activeCredentialMismatch }
+        } else if !damaged || !placeholder(before) { throw AccountStoreError.targetCredentialMissing }
+        usageCache = nil
         var cache = try loadUsageCache()
-        if cache.entries.contains(where: { $0.profileID == id }) {
-            cache.entries.removeAll(where: { $0.profileID == id })
-            try saveUsageCache(cache)
-        }
+        let previousCache = cache
+        cache.entries.removeAll(where: { $0.profileID == id })
         let original = current
         current.accounts.removeAll(where: { $0.id == id })
         try saveRegistry(current)
+        var replacedCache = false
         do {
+            if previousCache.entries.count != cache.entries.count {
+                try saveUsageCache(cache)
+                replacedCache = true
+            }
+            try verifyRegistry()
+            guard try existingBytes(url) == before else { throw AccountStoreError.activeCredentialMismatch }
             try removeProfileDirectory(profileHome(id: id))
         } catch {
             let removalError = error
             do {
                 try saveRegistry(original)
+                if replacedCache { try saveUsageCache(previousCache) }
             } catch {
                 throw NSError(domain: "CodexAccountSwitcher.AccountStore", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: "\(removalError.localizedDescription) Restoring the account list also failed: \(error.localizedDescription)",
@@ -309,7 +433,19 @@ public actor AccountStore: AccountStoring {
         }
     }
 
-    public func saveCurrentCredential() throws {
+    public func savedVersion(id: UUID) throws -> Data {
+        try verifyRegistry()
+        let bytes = try readChecked(profileHome(id: id).appending(path: "auth.json"))
+        guard let saved = try CredentialIdentity.decode(bytes), saved.matches(try profile(id: id))
+            else { throw AccountStoreError.activeCredentialMismatch }
+        return bytes
+    }
+
+    public func saveCurrentCredential(expected: Data) throws {
+        try withRegistryLock { try saveLocked(expected: expected) }
+    }
+
+    private func saveLocked(expected: Data) throws {
         let current = try loadRegistry()
         guard let activeID = current.activeAccountID else {
             throw AccountStoreError.activeProfileMissing
@@ -321,7 +457,13 @@ public actor AccountStore: AccountStoring {
         guard fileManager.fileExists(atPath: source.path) else {
             throw AccountStoreError.activeCredentialMissing
         }
-        try copyCredential(from: source, to: profileHome(id: activeID).appending(path: "auth.json"))
+        let bytes = try readChecked(source)
+        guard let identity = try CredentialIdentity.decode(bytes),
+              identity.matches(try profile(id: activeID)) else { throw AccountStoreError.activeCredentialMismatch }
+        guard try savedVersion(id: activeID) == expected, try readChecked(source) == bytes else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        if bytes != expected { try secureAtomicWrite(bytes, to: profileHome(id: activeID).appending(path: "auth.json")) }
     }
 
     public func activateTargetCredential(id: UUID) throws {
@@ -337,8 +479,14 @@ public actor AccountStore: AccountStoring {
         try installCredential(id: id)
     }
 
+    public func validateSavedProfile(_ expected: AccountProfile) throws {
+        let source = profileHome(id: expected.id).appending(path: "auth.json")
+        guard let identity = try CredentialIdentity.decode(readChecked(source)), identity.matches(expected),
+              expected.email == nil || identity.email != nil else { throw AccountStoreError.activeCredentialMismatch }
+    }
+
     private func installCredential(id: UUID) throws {
-        _ = try profile(id: id)
+        let expected = try profile(id: id)
         let source = profileHome(id: id).appending(path: "auth.json")
         guard fileManager.fileExists(atPath: source.path) else {
             throw AccountStoreError.targetCredentialMissing
@@ -347,7 +495,10 @@ public actor AccountStore: AccountStoring {
         try checkPath(activeHomeURL)
         try fileManager.createDirectory(at: activeHomeURL, withIntermediateDirectories: true)
         let destination = activeHomeURL.appending(path: "auth.json")
-        try copyCredential(from: source, to: destination)
+        let bytes = try readChecked(source)
+        guard let identity = try CredentialIdentity.decode(bytes), identity.matches(expected),
+              expected.email == nil || identity.email != nil else { throw AccountStoreError.activeCredentialMismatch }
+        try secureAtomicWrite(bytes, to: destination)
     }
 
     public func commitActiveAccountID(_ id: UUID) throws {
@@ -361,8 +512,13 @@ public actor AccountStore: AccountStoring {
     }
 
     private func saveRegistry(_ value: AccountRegistry) throws {
-        try writeJSON(value, to: accountsURL)
-        registry = value
+        try withRegistryLock {
+            let bytes = try Self.encoder.encode(value)
+            try verifyRegistry()
+            try secureAtomicWrite(bytes, to: accountsURL)
+            registryBytes = bytes
+            registry = value
+        }
     }
 
     private func saveUsageCache(_ value: UsageCache) throws {
@@ -383,11 +539,6 @@ public actor AccountStore: AccountStoring {
         try restrictPermissions(baseURL, directory: true)
         try fileManager.createDirectory(at: profilesURL, withIntermediateDirectories: true)
         try restrictPermissions(profilesURL, directory: true)
-    }
-
-    private func copyCredential(from source: URL, to destination: URL) throws {
-        let bytes = try readChecked(source)
-        try secureAtomicWrite(bytes, to: destination)
     }
 
     private func checkPath(_ path: URL) throws {

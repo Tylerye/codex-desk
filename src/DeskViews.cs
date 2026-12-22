@@ -30,6 +30,19 @@ partial class Pulse {
           <Trigger Property='IsEnabled' Value='False'><Setter Property='Cursor' Value='Arrow'/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate>");
+    // Text actions retain keyboard focus without painting a second pill over a section.
+    static readonly ControlTemplate textAction=(ControlTemplate)XamlReader.Parse(@"
+      <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+                       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='{x:Type Button}'>
+        <Grid Background='Transparent'>
+          <ContentPresenter x:Name='label' Margin='{TemplateBinding Padding}' VerticalAlignment='Center' Opacity='0.9'/>
+          <Border x:Name='focus' CornerRadius='5' BorderThickness='1' IsHitTestVisible='False'/>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='label' Property='Opacity' Value='1'/></Trigger>
+          <Trigger Property='IsPressed' Value='True'><Setter TargetName='label' Property='Opacity' Value='0.65'/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>");
     readonly Grid root=new Grid(),stage=new Grid();
     readonly Grid middle=new Grid();
     readonly Dictionary<string,Button> controls=new Dictionary<string,Button>();
@@ -42,7 +55,7 @@ partial class Pulse {
     internal double previewWidth,previewHeight;
     bool compact {get{return panelWidth<=375;}}
     double panelWidth;
-    bool Motion {get{return !snapshotMode && SystemParameters.ClientAreaAnimation && WindowState==WindowState.Normal;}}
+    bool Motion {get{return !inTray && !snapshotMode && SystemParameters.ClientAreaAnimation && WindowState==WindowState.Normal;}}
     static ScrollViewer Scroller(){
         return new ScrollViewer{HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,
             CanContentScroll=false,Focusable=false,PanningMode=PanningMode.VerticalOnly};
@@ -104,7 +117,7 @@ partial class Pulse {
         AutomationProperties.SetName(b,label);
     }
     void PaintFocus(Button button){
-        if(button==null || button.Template!=template || !button.IsLoaded)return;
+        if(button==null || (button.Template!=template && button.Template!=textAction) || !button.IsLoaded)return;
         var edge=button.Template.FindName("focus",button) as Border;
         if(edge!=null)edge.BorderBrush=keyboardMode && button.IsKeyboardFocused?art.B(art.accent):null;
     }
@@ -158,12 +171,16 @@ partial class Pulse {
     }
     Button Support(string id="support"){
         const string address="https://t.me/Tylerye";
-        var link=Btn(id,"Написать в Telegram",Center(Txt("Написать @Tylerye в Telegram",12.5,art.ink,500)),()=>{
+        var contact=Txt("Напиши в Telegram",13,art.accent,600);
+        UIElement caption=id=="settingsContact"? (UIElement)Center(Line(Txt("Есть вопросы?",13,art.tone),Space(contact,5))):
+            Center(Txt("Написать @Tylerye в Telegram",12.5,art.ink,500));
+        var link=Btn(id,"Написать в Telegram",caption,()=>{
             if(snapshotMode)return;
             try{using(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(address){UseShellExecute=true})){}}
             catch{MessageBox.Show("Напиши в Telegram\n@Tylerye","Codex Desk");}
         },30,12,false);
-        Hint(link,"Сообщить об ошибке в Telegram");
+        if(id=="settingsContact")link.Template=textAction;
+        Hint(link,"@Tylerye");
         return link;
     }
     void InitLayout(){
@@ -191,7 +208,7 @@ partial class Pulse {
     void ApplyArt(){
         art=new Art(settings.theme);FontFamily=art.font;System.Windows.Documents.TextElement.SetFontFamily(root,art.font);feedback.Foreground=art.B(art.tone);
         if(backdrop!=null)root.Children.Remove(backdrop);
-        backdrop=new Illustration(art.Shell);
+        backdrop=new Illustration((dc,w,h)=>(previewArt??art).Shell(dc,w,h));
         root.Children.Insert(0,backdrop);
         if(!root.Children.Contains(stage))root.Children.Add(stage);
         UpdateTaskbar();
@@ -207,7 +224,7 @@ partial class Pulse {
     }
     FrameworkElement Header(){
         bool home=state.page==Screen.Home||state.page==Screen.Welcome;
-        string title=home?"Codex Desk":state.page==Screen.Settings||state.page==Screen.Shortcut?"Настройки":
+        string title=home?(demo && !snapshotMode?"Desk Демо":"Codex Desk"):state.page==Screen.Settings||state.page==Screen.Shortcut?"Настройки":
             state.page==Screen.Icons?"Значки":"Аккаунты";
         bool shortBack=!home && panelWidth<410;
         double first=home?32:shortBack?36:73;
@@ -228,16 +245,21 @@ partial class Pulse {
             Topmost=!Topmost;settings.pin=Topmost;UpdatePin();SaveSoon();
         },35,18),2);UpdatePin();
         var actions=Columns(-1,-1);
-        Hint(Put(actions,Btn("min","Свернуть",Center(art.Icon("min",17)),()=>WindowState=WindowState.Minimized,32,16,false)),"Свернуть");
-        Hint(Put(actions,Btn("exit","Закрыть",Center(art.Icon("close",17)),Close,32,16,false),1),"Закрыть");
+        Hint(Put(actions,Btn("min","Свернуть",Center(art.Icon("min",17)),()=>{
+            if(ShouldHide(tray!=null,exitRequested,installing,settings.minimizeToTaskbar))HideDesk();
+            else WindowState=WindowState.Minimized;
+        },32,16,false)),"Свернуть");
+        string closeLabel=(!snapshotMode && !settings.exitOnClose)?"Скрыть в трей":"Выйти";
+        Hint(Put(actions,Btn("exit",closeLabel,Center(art.Icon("close",17)),Close,32,16,false),1),closeLabel);
         Put(row,Glass(actions,18),4);return row;
     }
     internal void Draw(string focus=null){
         if(closed)return;
+        UpdateTray();
+        if(inTray)return;
         DismissPicker(false);
         if(voiceTimer!=null)voiceTimer.Stop();
         if(downloading && !installing && state.page!=Screen.Settings && updateRequest!=null)updateRequest.Cancel();
-        if(state.page!=Screen.Accounts)compared=Guid.Empty;
         if(accountScroll!=null)RememberList();
         if(projectScroll!=null)homeOffset=projectScroll.VerticalOffset;
         StopMotion();controls.Clear();accountScroll=null;projectScroll=null;readout=null;quotaHost=null;adviceHost=null;adviceStamp=null;
@@ -281,7 +303,7 @@ partial class Pulse {
         if(feedback.Visibility==Visibility.Visible)Hint(feedback,feedback.Text);
     }
     void ResizePanel(){
-        if(closed || WindowState==WindowState.Minimized)return;
+        if(closed || inTray || WindowState==WindowState.Minimized)return;
         // A reused ScrollViewer can report the previous page until the next layout pass.
         // Measure the new content directly, even when the outer width has not changed.
         var contentSize=new Size(Math.Max(1,panelWidth-30),Double.PositiveInfinity);
@@ -306,10 +328,15 @@ partial class Pulse {
         double h=Math.Min(heightLimit,desired);
         // Updating Window.Width and Window.Height separately makes WPF resize the
         // transparent HWND twice at the old origin. Commit the final bounds in one call.
-        if(placement!=null)placement.Place(panelWidth,h,state.page);
-        else{Width=panelWidth;Height=h;}
-        root.Measure(new Size(panelWidth,h));
-        root.Arrange(new Rect(0,0,panelWidth,h));
+        var size=new Size(panelWidth,h);
+        if(placement!=null){
+            // Prepare the new page at its final size before the HWND changes.
+            root.Measure(size);
+            root.Arrange(new Rect(size));
+            placement.Place(panelWidth,h,state.page);
+        }else{Width=panelWidth;Height=h;}
+        root.Measure(size);
+        root.Arrange(new Rect(size));
         root.UpdateLayout();
     }
     internal Button Control(string key){return controls[key];}

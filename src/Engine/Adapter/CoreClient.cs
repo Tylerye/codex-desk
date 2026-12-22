@@ -46,7 +46,10 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         reader = ReadAsync();
     }
 
-    public Task InitializeAsync() => SendAsync(new { command = "initialize" });
+    public Task InitializeAsync(bool importConfirmed = false,string? proof=null) =>
+        SendAsync(new { command = "initializeVerified", value = importConfirmed, proof });
+    public Task RemoveAsync(Guid accountID,bool value,string? proof) =>
+        SendAsync(new { command = "remove", accountID, value, proof });
     public Task CommandAsync(string command, Guid? accountID = null, bool? value = null, string? language = null)
         => SendAsync(new { command, accountID, value, language });
 

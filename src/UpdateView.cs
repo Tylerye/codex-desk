@@ -13,22 +13,26 @@ partial class Pulse {
     string releaseStatus;
     Release available;
     TextBlock releaseNote,foldedRelease;
-    readonly DispatcherTimer releaseTimer=new DispatcherTimer{Interval=TimeSpan.FromHours(1)};
+    readonly DispatcherTimer releaseTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(30)};
     CancellationTokenSource updateRequest;
     static readonly string versionLabel="Версия "+Release.Current;
     internal static bool CheckDue(long previous,long now){
         return previous<=0 || previous>now || now-previous>=TimeSpan.TicksPerDay;
     }
+    long lastClient;
     void ConfigureUpdates(){
         if(demo)return;
         releaseTimer.Stop();
         releaseTimer.Tick-=ScheduledCheck;
         if(!settings.checkUpdates)return;
         releaseTimer.Tick+=ScheduledCheck;releaseTimer.Start();
-        ScheduledCheck(null,null);
+        lastClient=ClientWindow.RunningSince();CheckRelease(false);
     }
     void ScheduledCheck(object sender,EventArgs args){
-        if(!closed && settings.checkUpdates && CheckDue(settings.lastCheck,DateTime.UtcNow.Ticks))CheckRelease(false);
+        if(closed || !settings.checkUpdates || checking || installing || downloading)return;
+        long client=ClientWindow.RunningSince();
+        if(Startup.ShouldStart(lastClient,client) || CheckDue(settings.lastCheck,DateTime.UtcNow.Ticks))CheckRelease(false);
+        if(client!=0)lastClient=client;
     }
     void UpdateSettingsBadge(){
         Button settingsButton;
@@ -52,19 +56,46 @@ partial class Pulse {
             foldedRelease.Text=downloading?"Загрузка":checking?"Проверка":available!=null?"Доступно":"v"+Release.Current;
         }
         if(!controls.ContainsKey("release"))return;
-        releaseNote.Text=releaseStatus??(settings.checkUpdates?"Раз в сутки через GitHub":"Вручную через GitHub");
+        releaseNote.Text=releaseStatus??(settings.checkUpdates?"При запуске и раз в сутки":"Вручную через GitHub");
         Hint(releaseNote,releaseNote.Text);
         var action=controls["release"];
         SetText(action,downloading?"Загрузка":checking?"Проверяю":available!=null?"Обновить":"Проверить");
         action.IsEnabled=!checking && !downloading && !installing;
     }
+    void LauncherChanged(bool on){
+        if(demo){demoStartup=on;return;}
+        try{
+            if(on && Startup.NeedsRepair()){
+                Draw("startup");
+                var cancel=ActionButton("pick:cancel","Отмена",()=>DismissPicker(true),null,false,37);
+                var repair=ActionButton("pick:repair","Исправить",()=>{
+                    DismissPicker(false);
+                    try{Startup.Repair();state.notice="Автозапуск восстановлен";}
+                    catch{state.notice="Проверь ярлык и права на папку автозагрузки";}
+                    Draw("startup");
+                },null,true,37);
+                ShowPicker("startup",Stack(Para("Исправить автозапуск?",18,null,600),
+                    Space(Para("Старая копия Desk не найдена. Сохранить прежний ярлык и запускать эту копию?",13,art.tone),0,10,0,14),
+                    Pair(cancel,repair)),320,cancel,true);
+                return;
+            }
+            Startup.Set(on);
+            Stage(on?"Ярлык создан. Проверь автозагрузку Windows":"Автозапуск выключен");
+            return;
+        }catch(UnauthorizedAccessException){state.notice="Нет доступа к папке автозагрузки";}
+        catch(OtherLauncher){state.notice="Отключи автозапуск в другой копии Desk, выйди из нее и включи здесь";}
+        catch(IOException){state.notice="Проверь путь и параметры ярлыка Codex Desk в автозагрузке";}
+        catch{state.notice="Windows не удалось сохранить или прочитать ярлык";}
+        Draw("startup");
+    }
     UIElement SystemOptions(){
-        var startup=Toggle("startup","Запускать вместе с Codex",demo?demoStartup:Startup.Enabled,on=>{
-            if(demo){demoStartup=on;return;}
-            try{Startup.Set(on);}
-            catch{state.notice="Не удалось изменить запуск вместе с Codex";Draw();}
-        });
-        Hint(startup,"После закрытия Desk ждет следующего запуска Codex\nОбе диктовки выключаются");
+        var startup=Toggle("startup","Запускать вместе с Codex",demo?demoStartup:Startup.Enabled,LauncherChanged);
+        Hint(startup,"После выхода Desk ждет следующего запуска Codex");
+        var minimize=Toggle("trayMin","Сворачивать в трей",!settings.minimizeToTaskbar,on=>{settings.minimizeToTaskbar=!on;SaveSoon();});
+        var close=Toggle("trayClose","Крестик скрывает в трей",!settings.exitOnClose,on=>{settings.exitOnClose=!on;RedrawOption("trayClose");});
+        var hidden=Toggle("trayStart","Автозапуск в трее",!settings.showOnStartup,on=>{settings.showOnStartup=!on;SaveSoon();});
+        Hint(close,"Диктовка продолжит работать. Для выхода открой меню значка в трее");
+        Hint(hidden,"Только при запуске вместе с Codex");
         var auto=Toggle("updates","Проверять обновления",settings.checkUpdates,on=>{
             settings.checkUpdates=on;
             if(!demo){
@@ -75,6 +106,7 @@ partial class Pulse {
             if(!checking && available==null)releaseStatus=null;
             UpdateStatus();
         });
+        Hint(auto,"Через GitHub при запуске Desk или Codex и раз в сутки. Установка с подтверждением");
         var action=ActionButton("release","Проверить",()=>{
             if(available==null)CheckRelease(true);else ConfirmUpdate();
         },null,false,32);
@@ -83,10 +115,13 @@ partial class Pulse {
         var line=Columns(-1,0);
         Put(line,Stack(Txt(versionLabel,13.5,null,500),Space(releaseNote,0,2,4)));
         Put(line,action,1);
-        var body=Stack(Option("Запускать вместе с Codex",startup,38),Option("Проверять обновления",auto,38),Space(line,0,5,0,6));
-        body.Children.Add(Support());
+        var body=Stack(Option("Запускать вместе с Codex",startup,38),
+            Option("Автозапуск в трее",hidden,38),Option("Сворачивать в трей",minimize,38),
+            Option("Крестик скрывает в трей",close,38),
+            Space(new Border{Height=1,Background=art.B(art.edge)},0,7,0,6),
+            Option("Проверять обновления",auto,38),Space(line,0,5,0,6));
         UpdateStatus();
-        return Glass(Space(body,compact?10:14,4,compact?10:14,4),19);
+        return SettingsBody(body);
     }
     async void CheckRelease(bool manual){
         if(demo){releaseStatus="В демо сеть отключена";UpdateStatus();return;}
@@ -135,7 +170,8 @@ partial class Pulse {
             await Task.Run(()=>UpdateProcess.Prepare(patch,bytes,cancel.Token));
             allowPatchExit=true;
             Close();
-        }catch(HttpRequestException){releaseStatus="Не удалось скачать патч";}
+        }catch(InvalidDataException ex){releaseStatus=ex.Message=="runtime"?"Нужна полная сборка. Проверь движок":"Не удалось проверить патч";}
+         catch(HttpRequestException){releaseStatus="Не удалось скачать патч";}
          catch(OperationCanceledException){releaseStatus="Загрузка отменена";}
          catch{releaseStatus="Установка не началась";}
         finally{

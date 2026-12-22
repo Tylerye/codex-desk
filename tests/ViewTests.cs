@@ -23,6 +23,14 @@ partial class Pulse {
         return new Rect(b.TranslatePoint(new Point(),root),b.RenderSize);
     }
     internal void RefreshStyle(){ApplyArt();}
+    internal string PreviewColor(string hex,bool shine=false){
+        if(!snapshotMode || colorInput==null)throw new InvalidOperationException();
+        colorInput.Text=hex;
+        return previewArt==null?null:shine?previewArt.shine:previewArt.main;
+    }
+    internal bool HasDraft { get {return previewArt!=null;} }
+    internal bool FlatHeader(string id){return Control(id).Template==textAction && Control(id).ToolTip==null;}
+    internal bool FooterVisible { get {return feedback.Visibility==Visibility.Visible;} }
     internal void TestKey(string key){PickKey(key);}
     internal void SimulateRelease(bool present){
         if(!demo)throw new InvalidOperationException();
@@ -34,6 +42,13 @@ partial class Pulse {
     internal bool HasButton(string key){return controls.ContainsKey(key);}
     internal int VisibleChatCount {get{return rows.Count;}}
     internal double HiddenHeight { get {root.UpdateLayout();return viewport.ScrollableHeight;} }
+    internal bool TestPageScroll(){
+        root.UpdateLayout();
+        viewport.ScrollToBottom();root.UpdateLayout();
+        bool reached=viewport.VerticalOffset>=viewport.ScrollableHeight-1;
+        viewport.ScrollToTop();root.UpdateLayout();
+        return reached && viewport.VerticalOffset<=1;
+    }
     internal bool HeadingVisible {
         get{
             var title=((Grid)header.Child).Children.OfType<TextBlock>().Single();
@@ -58,13 +73,33 @@ static partial class Tests {
         w.Scenario("accounts");w.state.profiles=Program.ExampleProfiles(7);w.Draw();Image(w,"seven");
         w.Scenario("mismatch");w.Draw();Image(w,"mismatch");
         w.Scenario("saved");w.Draw();Image(w,"saved");
+        SharedSpace(w,true);Image(w,"recovery-spaces",1);
+        SharedSpace(w,false);Image(w,"recovery-new",1);
         w.Scenario("accounts");w.state.profiles=Program.ExampleProfiles(1);
         w.state.Current.five=w.state.Current.week=w.state.Current.credits=null;
         w.state.Current.fiveReset=w.state.Current.weekReset=null;
         w.quotaProblem=Profiles.Result.Diagnosis("missing");w.state.notice="Лимиты не получены";w.Draw();Image(w,"quota-error");
         w.quotaProblem=null;w.Click("add");Image(w,"add-options");
+        w.Scenario("done");w.Draw();w.Click("limits:1");Image(w,"totals");Image(w,"summary",1);
+        w.settings.theme.light=true;w.RefreshStyle();w.Draw();Image(w,"totals-light",1);
+        w.settings.theme.light=false;w.RefreshStyle();w.Draw();
+        w.previewWidth=320;w.Draw();Image(w,"totals-small");w.previewWidth=0;
+        w.settings.theme=new Appearance{font=1,palette=7};w.RefreshStyle();
+        w.Scenario("tour");w.Draw();Image(w,"workspaces",1);
+        w.Click("advice");Image(w,"business",1);w.Click("cancel");
+        w.Click("accounts");Image(w,"spaces-list",1);w.Click("back");w.Click("limits:1");Image(w,"tour-totals",1);
+        w.state.profiles.slots[3].measured=null;w.Draw();Image(w,"partial",1);
+        w.previewWidth=320;w.Draw();Image(w,"north-small",1);w.previewWidth=0;
+        w.Click("settings");Image(w,"north-settings",1);
+        w.previewWidth=320;w.Draw();Image(w,"narrow-settings",1);w.previewWidth=0;w.Draw();
+        w.Click("section:Appearance");w.Click("section:Voice");w.Click("section:Startup");w.Click("section:Suggestions");Image(w,"north-updates",1);
+        w.Click("section:Startup");w.Click("section:Suggestions");w.Click("section:Appearance");
+        w.Click("tone:4");w.Click("primary");w.PreviewColor("2575CD");Image(w,"preview",1);w.Click("pick:cancel");
+        w.Click("tone:7");w.Click("section:Voice");w.Click("light");Image(w,"north-light",1);
+        w.Click("tone:6");Image(w,"linear-light",1);
+        w.settings.theme=new Appearance();w.RefreshStyle();
         w.Scenario("advice");w.Draw();Image(w,"advice");
-        w.Click("advice");Image(w,"compared");w.Click("back");
+        Image(w,"offer",1);w.Click("advice");Image(w,"switch-confirm",1);w.Click("back");
         w.Click("settings");w.Click("section:Appearance");w.Click("section:Voice");w.Click("section:Suggestions");Image(w,"personal");
         w.previewWidth=320;w.Click("order:1");Image(w,"personal-small");w.Click("order:0");
         w.Click("back");w.Draw();Image(w,"advice-small");
@@ -72,7 +107,8 @@ static partial class Tests {
         w.Scenario("six");w.Draw();w.Click("manage");Image(w,"deletion");
         w.Click("slot:"+w.state.profiles.slots[1].id);Image(w,"remove");
         w.Scenario("settings");w.Draw();w.Click("reset");Image(w,"reset");w.Click("pick:cancel");
-        w.Click("section:Startup");w.SimulateRelease(true);w.Click("release");Image(w,"update");w.Click("pick:cancel");w.SimulateRelease(false);w.Click("section:Startup");
+        w.Click("section:Startup");w.Click("section:Appearance");w.Click("section:Voice");Image(w,"startup",1);
+        w.Click("section:Appearance");w.Click("section:Voice");w.SimulateRelease(true);w.Click("release");Image(w,"update");w.Click("pick:cancel");w.SimulateRelease(false);w.Click("section:Startup");
         w.Click("font");Image(w,"fonts");
         w.Click("pick:0");w.Click("tone:4");Image(w,"gradient");
         w.Click("primary");Image(w,"color");w.Click("pick:cancel");w.Click("tone:0");
@@ -111,7 +147,7 @@ static partial class Tests {
         w.Close();a.Shutdown();return 0;
     }
     static void Layouts(Pulse w){
-        var screens=new[]{"home","accounts","welcome","settings","icons","wait","done","error","missing","six","loose","mismatch","saved"};
+        var screens=new[]{"totals","home","accounts","welcome","settings","icons","wait","done","error","missing","six","loose","mismatch","saved"};
         int count=0;
         foreach(double width in new[]{320d,358,359,395,396,410,414,570,571,704}){
             w.previewWidth=width;w.previewHeight=930;
@@ -119,21 +155,43 @@ static partial class Tests {
                 w.settings.theme=new Appearance{font=j,light=j%2==1,palette=j==2?5:j};
                 w.RefreshStyle();
                 foreach(string screen in screens){
-                    w.Scenario(screen);w.Draw();
+                    w.Scenario(screen=="totals"?"done":screen);w.allLimits=screen=="totals";w.Draw();
                     string tag=screen+" width="+width+" font="+j;
-                    Check(w.HiddenHeight<=1,"clipped page "+tag+" "+w.HiddenHeight);
+                    Check(w.HiddenHeight<=1,"clipped page "+tag+" "+w.HiddenHeight+" window="+w.WindowState+" requested="+w.Height+" actual="+w.ActualHeight+" visible="+w.IsVisible);
                     Check(w.HeadingVisible,"clipped title "+tag);
                     Check(w.Width<=width && w.Height<=930 && w.Height>200,"window "+tag);
                     if(screen=="home"){
                         Check(w.Bounds("accounts").Bottom<=w.Height-10,"visible navigation "+tag);
                         Check(w.Bounds("settings").Left-w.Bounds("accounts").Right>=7,"settings gap "+tag);
                     }
-                    if(screen=="settings")Check(w.Bounds("voice:0").Left-w.Bounds("bind:0").Right==8,"binding gap "+tag);
+                    if(screen=="settings"){
+                        Check(w.Bounds("voice:0").Left-w.Bounds("bind:0").Right==8,"binding gap "+tag);
+                        Check(w.Bounds("tone:4").Right<=width-12 && w.Bounds("tone:0").Left>78,"palette fits "+tag);
+                        Check(w.Bounds("settingsContact").Bottom<=w.Height,"settings contact fits "+tag);
+                    }
                     count++;
                 }
             }
         }
         Program.Report("Checked {0} layouts",count);
+        int north=0;
+        foreach(double width in new[]{320d,376,414}){
+            w.previewWidth=width;
+            for(int j=0;j<4;j++)foreach(bool light in new[]{false,true}){
+                w.settings.theme=new Appearance{font=j,light=light,palette=7};
+                w.RefreshStyle();
+                foreach(string screen in screens){
+                    w.Scenario(screen=="totals"?"done":screen);w.allLimits=screen=="totals";w.Draw();
+                    Check(w.HeadingVisible && w.Width<=width && w.Height<=930 && w.HiddenHeight<=2.1,
+                        "north "+screen+" "+width+" "+j+" "+light+" "+w.HiddenHeight);
+                    north++;
+                }
+            }
+        }
+        w.previewWidth=320;w.previewHeight=600;w.Scenario("done");w.allLimits=true;w.Draw();
+        Check(w.HiddenHeight>0 && w.TestPageScroll(),"small totals scroll down and back");
+        w.previewHeight=930;
+        Program.Report("Checked {0} North combinations and small-screen scroll",north);
         w.settings.theme=new Appearance();w.RefreshStyle();
         w.previewWidth=414;w.Scenario("home");w.Draw();
         foreach(double scale in new[]{1,1.25,1.5,2}){
@@ -187,6 +245,20 @@ static partial class Tests {
             try{TaskbarMark.StartupLink(startup,exe+"other",false);}catch(IOException){refused=true;}
             Check(refused && File.Exists(startup),"leave other launcher intact");
             Check(!TaskbarMark.StartupLink(startup,exe,false) && !File.Exists(startup),"remove own launcher");
+            var missing=Path.Combine(tmp,"old","CodexDesk.exe");
+            Check(TaskbarMark.StartupLink(startup,missing,true) && TaskbarMark.CanRepair(startup,exe),"recognize moved Desk");
+            var oldBytes=File.ReadAllBytes(startup);
+            TaskbarMark.Repair(startup,exe,tmp);
+            var backup=Directory.GetFiles(tmp,"*.bak").Single();
+            Check(File.ReadAllBytes(backup).SequenceEqual(oldBytes) && TaskbarMark.StartupLink(startup,exe,null),"repair and keep old link");
+            File.Delete(backup);
+            refused=false;
+            try{TaskbarMark.Repair(startup,missing,tmp);}catch(IOException){refused=true;}
+            Check(refused && TaskbarMark.StartupLink(startup,exe,null),"leave another existing install intact");
+            var unchanged=File.ReadAllBytes(startup);
+            try{TaskbarMark.StartupLink(startup,missing,true);Check(false,"must refuse old launcher");}
+            catch(OtherLauncher){Check(unchanged.SequenceEqual(File.ReadAllBytes(startup)),"specific existing copy warning");}
+            TaskbarMark.StartupLink(startup,exe,false);
             Check(Startup.ShouldStart(0,12) && !Startup.ShouldStart(0,0) && !Startup.ShouldStart(13,13) &&
                 Startup.ShouldStart(13,21) && !Startup.ShouldStart(13,0),"startup only on new instance");
             Check(!TaskbarMark.UpdateLink(lnk,exe+"other",tmp,TaskbarMark.Render(art,mark)),"never touch another pin");
@@ -258,16 +330,30 @@ static partial class Tests {
                 TaskbarMark.UpdateLink(lnk,exe,tmp,original,true) && ShellMatches(lnk,art,mark),"upgrade 1.0.1 pin without overwriting old files");
         }finally{
             System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+            File.Delete(Path.Combine(tmp,"test-start.lnk"));
+            foreach(string path in Directory.GetFiles(tmp,"*.bak"))File.Delete(path);
             File.Delete(lnk);File.Delete(Path.Combine(tmp,"Local.lnk"));
             foreach(string path in Directory.GetFiles(tmp,"Desk-*.ico"))File.Delete(path);
             Directory.Delete(tmp,false);
         }
     }
+    static void SharedSpace(Pulse w,bool known){
+        w.Scenario(known?"saved":"mismatch");
+        var current=w.state.Current;var other=w.state.profiles.slots[1];
+        other.email=w.state.identity.label=current.email;
+        current.conflict=other.conflict=known;
+        current.workspace=DeskSettings.Opaque("personal");other.workspace=DeskSettings.Opaque("business");
+        current.plan="Plus";other.plan="Business";
+        w.Draw();w.UpdateLayout();
+    }
     static async Task Flow(Pulse w){
         TestTaskbar();
+        await CheckTray(w);
         var s=w.state;
         w.Scenario("settings");w.Draw();
         Check(w.HasButton("font") && w.HasButton("voice:1") && !w.HasButton("startup") && !w.HasButton("adviceOn"),"default sections");
+        Check(w.FlatHeader("section:Appearance") && w.FlatHeader("reset") && w.FlatHeader("icons"),"plain section and reset actions");
+        Check(w.HasButton("settingsContact") && !w.HasButton("voiceSupport") && !w.HasButton("support"),"one settings contact");
         double settingsHeight=w.Height;
         w.Click("section:Appearance");w.Click("section:Voice");
         Check(!w.HasButton("reset") && !w.HasButton("bind:1") && w.Height<settingsHeight-250,"collapse all sections");
@@ -295,8 +381,10 @@ static partial class Tests {
         w.Click("hideAdvice");w.Draw();Check(!w.HasButton("advice"),"dismissal persists across draws");
         w.Click("settings");w.Click("section:Suggestions");w.Click("limit:1");w.Click("order:1");
         Check(w.settings.Warning==10 && w.settings.preferSmaller,"quota preferences");
-        w.Click("back");w.Click("advice");Check(w.compared!=Guid.Empty && s.page==Screen.Accounts && s.pending==Operation.None && !s.manage,"manual comparison only");
-        w.Click("back");w.Click("settings");w.Click("limit:0");w.Click("order:0");w.Click("adviceOn");w.Click("section:Suggestions");
+        w.Click("back");
+        var expected=QuotaAdvice.Find(s,w.settings,DateTime.UtcNow).profile;
+        w.Click("advice");Check(s.target==expected && s.page==Screen.Confirm && s.pending==Operation.Switch && !s.manage && !expected.active,"direct switch needs confirmation");
+        w.Click("cancel");Check(s.page==Screen.Home && s.target==null && !expected.active,"cancel returns home");w.Click("settings");w.Click("limit:0");w.Click("order:0");w.Click("adviceOn");w.Click("section:Suggestions");
         w.Click("back");Check(!w.HasButton("advice"),"disabled suggestions");
         w.Scenario("done");w.Draw();
         for(int fold=0;fold<4;fold++){
@@ -346,7 +434,14 @@ static partial class Tests {
         w.settings.theme.primary="8241CC";w.settings.theme.shine="FE7AC3";
         w.Click("tone:3");Check(!w.HasButton("primary") && !w.HasButton("shine"),"no custom options in graphite");
         w.Click("tone:4");Check(w.settings.theme.primary=="8241CC" && w.settings.theme.shine=="FE7AC3","custom pair retained");
-        w.Click("primary");w.Click("pick:cancel");Check(w.settings.theme.primary=="8241CC","cancel color");
+        w.Click("primary");
+        Check(w.PreviewColor("5AAADD")=="5AAADD" && w.settings.theme.primary=="8241CC","live color is temporary");
+        Check(w.PreviewColor("xyz")=="5AAADD" && !w.Control("pick:apply").IsEnabled,"invalid input retains last draft");
+        w.Click("pick:cancel");Check(!w.HasDraft && w.settings.theme.primary=="8241CC","cancel color");
+        w.Click("shine");Check(w.PreviewColor("#FF8800",true)=="FF8800","preview highlight");
+        w.Click("pick:apply");Check(!w.HasDraft && w.settings.theme.shine=="FF8800","commit highlight");
+        w.Click("primary");w.PreviewColor("AABBCC");w.Draw();
+        Check(!w.HasDraft && w.settings.theme.primary=="8241CC","redraw cancels draft");
         w.Click("shine");w.Click("pick:apply");Check(w.settings.theme.palette==4,"commit color");
         Check(Pulse.Hsv(0,1,1)=="FF0000" && Pulse.Hsv(120,1,1)=="00FF00" && Pulse.Hsv(240,1,1)=="0000FF","color conversion");
         w.Click("icons");w.Click("mark:0:fill");Check(!w.settings.marks[0].fill && w.settings.marks[1].fill,"independent marks");
@@ -412,6 +507,19 @@ static partial class Tests {
             Check(Math.Abs(w.Bounds(target).Top-before.Top)<2,"hold anchor "+width+" "+w.Bounds(target).Top+" "+before.Top);
             w.Click("back");
         }
+        foreach(bool known in new[]{true,false}){
+            SharedSpace(w,known);
+            Check(w.HasText(s.Current.Label) && w.HasText(known?s.profiles.slots[1].Badge:"Новое пространство"),"workspace labels "+known);
+        }
+        w.Scenario("saved");s.identity.existing=s.Current.id;s.identity.label=s.Current.email;w.Draw();w.UpdateLayout();
+        Check(w.HasText("Восстановить копию"),"explicit active copy recovery");
+        w.Scenario("accounts");
+        var damaged=s.profiles.slots[1];damaged.invalid=true;w.Draw();
+        Check(!s.Choose(damaged),"invalid cannot switch");
+        w.Click("manage");Check(!s.Choose(damaged),"foreign identity stays protected");
+        damaged.removable=true;w.Draw();w.Click("slot:"+damaged.id);
+        Check(s.pending==Operation.Remove && s.page==Screen.Confirm,"damaged needs confirmation");
+        w.Click("cancel");
         foreach(string scenario in new[]{"mismatch","saved"}){
             w.Scenario(scenario);w.Draw();
             var previous=s.profiles.slots.Select(x=>x.id).ToArray();

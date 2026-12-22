@@ -12,13 +12,17 @@ namespace HarnessPanel {
             return path.Equals(Path.Combine(root,@"Programs\Codex\Codex.exe"),StringComparison.OrdinalIgnoreCase) ||
                    path.Equals(Path.Combine(root,@"OpenAI\Codex\Codex.exe"),StringComparison.OrdinalIgnoreCase);
         }
-        internal static int RunningId(){
+        internal static long RunningSince(){
             using(var self=Process.GetCurrentProcess()){
-                int found=0;
+                // Electron may have no visible window. Identify the oldest matching
+                // desktop process, independent of renderer churn or recycled PIDs.
+                long found=0;
                 foreach(var name in new[]{"ChatGPT","Codex"})
                     foreach(var p in Process.GetProcessesByName(name))using(p){
                         try{
-                            if(p.SessionId==self.SessionId && p.MainWindowHandle!=IntPtr.Zero && (found==0 || p.Id<found) && IsCodex(p.MainModule.FileName))found=p.Id;
+                            if(p.SessionId!=self.SessionId || !IsCodex(p.MainModule.FileName))continue;
+                            long start=p.StartTime.ToUniversalTime().Ticks;
+                            if(found==0 || start<found)found=start;
                         }catch{}
                     }
                 return found;

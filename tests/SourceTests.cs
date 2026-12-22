@@ -32,6 +32,25 @@ static partial class Tests {
             selection.folded.Add(DeskSettings.Opaque("Project example"));
             Check(settings.Save(config),"write preferences");Check(settings.Save(config),"replace preferences");
             var fresh=DeskSettings.Load(config);
+            string previous=Path.Combine(dir,"desk-v1.json"),next=Path.Combine(dir,"desk-v2.json");
+            try{
+                settings.pin=true;settings.warningPercent=20;
+                Check(settings.Save(previous),"legacy options");
+                var original=File.ReadAllBytes(previous);
+                Check(DeskSettings.Load(next).pin && !File.Exists(next),"read only preference preview");
+                var upgrade=DeskSettings.ReadSettings(next,true);
+                Check(original.SequenceEqual(File.ReadAllBytes(next)),"first launch preserves full previous file");
+                Check(upgrade.keys[1]=="Ctrl+F9" && upgrade.pin && upgrade.Warning==20,"migrate once");
+                upgrade.theme.palette=7;upgrade.minimizeToTaskbar=upgrade.exitOnClose=upgrade.showOnStartup=true;
+                upgrade.checkUpdates=upgrade.trayExplained=true;upgrade.Expanded=SettingsSection.Startup;
+                Check(upgrade.Save(next) && original.SequenceEqual(File.ReadAllBytes(previous)),"rollback retains old file");
+                var old=DeskSettings.Load(previous);
+                old.pin=false;Check(old.Save(previous),"old version saves again");
+                var latest=DeskSettings.Load(next);
+                Check(latest.theme.palette==7 && latest.pin && latest.keys[1]=="Ctrl+F9" && latest.Warning==20 &&
+                    latest.minimizeToTaskbar && latest.exitOnClose && latest.showOnStartup && latest.checkUpdates &&
+                    latest.trayExplained && latest.Expanded==SettingsSection.Startup,"v2 survives rollback and relaunch");
+            }finally{File.Delete(previous);File.Delete(next);}
             Check(fresh.keys[1]=="Ctrl+F9" && fresh.enabled[0] && fresh.marks[1].color=="010203" &&
                 fresh.theme.primary=="BB9911" && fresh.For(aId).chosen==selection.chosen,"roundtrip");
             Check(!File.ReadAllText(config).Contains("Project example") && fresh.For(bId).chosen==null,"no titles / scoped state");
@@ -59,6 +78,7 @@ static partial class Tests {
             var since=now.AddMinutes(-2);
             var reader=new Source.Reader();
             var s=reader.Read(dir,since,now,null);
+            Check(s.quota==null,"unattributed chat events cannot become workspace quotas");
             Check(s.rows.Count==8 && reader.FilesRead==8,"bounded reads");
             Check(s.rows.Single(x=>x.id=="0").project=="Same name","project id has precedence");
             Check(s.rows.Single(x=>x.id=="1").project=="Nested","longest matching root");
@@ -84,6 +104,14 @@ static partial class Tests {
             Check(s.rows.Single(x=>x.id=="0").aborted,"cancelled turn");
             s=new Source.Reader().Read(dir,now.AddSeconds(2),now.AddSeconds(3),"0");
             Check(s.rows.Count==0,"no prior session rows");
+            var task=sample.Replace("\"last_token_usage\":{\"input_tokens\":100",
+                "\"total_token_usage\":{\"total_tokens\":500},\"last_token_usage\":{\"total_tokens\":134,\"input_tokens\":100");
+            File.WriteAllText(names[0],Event("task_started",-10)+task+Event("task_complete",-1));
+            var completed=new Source.Reader().Read(dir,since,now,"0");
+            Check(completed.rows.Single(x=>x.id=="0").taskTokens==134,"task total attaches only to selected chat");
+            File.WriteAllText(names[0],Event("task_started",-10)+task+new string('x',540000)+"\n"+Event("task_complete",-1));
+            var deep=new Source.Reader().Read(dir,since,now,"0").rows.Single(x=>x.id=="0");
+            Check(deep.finished && deep.taskTokens==134 && deep.input==100,"completed turn with long tail");
             var quota=new Snapshot();quota.MergeQuota(new Row{time=now,five=0});
             quota.MergeQuota(new Row{time=now.AddSeconds(-1),week=55,five=80});
             Check(quota.quota.five==0 && quota.quota.week==55,"independent windows");

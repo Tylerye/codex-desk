@@ -64,6 +64,12 @@ static partial class Tests {
         }
         ExercisePatch(files,false);
     }
+    internal static int OfflinePatch(){
+        var files=Patch.Names.ToDictionary(name=>name,name=>File.ReadAllBytes(Patch.FileAt(DeskPaths.AppRoot,name)));
+        ExercisePatch(files,true,false);
+        Program.Report("Offline replacement, smoke and rollback OK: {0} files",files.Count);
+        return 0;
+    }
     internal static int Rehearse(string payload){
         Dictionary<string,byte[]> files;
         var manifest=Patch.ReadPackage(Path.GetFullPath(payload),out files);
@@ -71,7 +77,7 @@ static partial class Tests {
         ExercisePatch(files,true);
         Program.Report("Simulated upgrade OK, rollback and restart checks OK");return 0;
     }
-    static void ExercisePatch(Dictionary<string,byte[]> files,bool launch){
+    static void ExercisePatch(Dictionary<string,byte[]> files,bool launch,bool renew=true){
         string root=Path.Combine(Path.GetTempPath(),"Desk-Offline-"+Guid.NewGuid().ToString("N"));
         string stage=Patch.Staging(root,Guid.NewGuid());
         var bindings=new[]{"LocalHome.txt","UseExistingSwitcher.flag","user-settings.json"};
@@ -79,7 +85,21 @@ static partial class Tests {
         Directory.CreateDirectory(stage);
         try{
             foreach(var name in dirs)Directory.CreateDirectory(Path.Combine(root,name));
+            Check(!UpdateProcess.VerifyEngine(root),"missing runtime must block update");
+            if(launch){
+                var origin=Path.Combine(DeskPaths.AppRoot,"Engine");
+                foreach(string part in new[]{"Native","dotnet"}){
+                    var input=Path.Combine(origin,part);
+                    foreach(string file in Directory.EnumerateFiles(input,"*",SearchOption.AllDirectories)){
+                        string copy=Path.Combine(root,"Engine",part,file.Substring(input.Length+1));
+                        Directory.CreateDirectory(Path.GetDirectoryName(copy));
+                        File.Copy(file,copy);
+                    }
+                }
+                File.Copy(Path.Combine(origin,"DeskEngine.runtimeconfig.json"),Path.Combine(root,"Engine","DeskEngine.runtimeconfig.json"));
+            }
             foreach(var name in Patch.Names.Concat(bindings))Patch.Write(Patch.FileAt(root,name),new byte[]{42});
+            if(launch)Check(!UpdateProcess.VerifyEngine(root),"corrupt engine rejected before launch");
             Reject(()=>Patch.Replace(root,stage,files,()=>false),"reject failed restart");
             Check(Patch.Names.Concat(bindings).All(name=>File.ReadAllBytes(Patch.FileAt(root,name)).SequenceEqual(new byte[]{42})),"rollback restored old files");
             bool cancelled=false;
@@ -89,7 +109,7 @@ static partial class Tests {
             Check(Patch.Names.All(name=>File.ReadAllBytes(Patch.FileAt(root,name)).SequenceEqual(new byte[]{42})),
                 "cancelled grant rolls back the update");
             Patch.Replace(root,stage,files,()=>!launch || (UpdateProcess.Smoke(Patch.FileAt(root,"CodexDesk.exe")) &&
-                GrantRenewal.Renew(root,Guid.NewGuid(),files["Modules/Skydive.Voice.exe"])));
+                (!renew || GrantRenewal.Renew(root,Guid.NewGuid(),files["Modules/Skydive.Voice.exe"]))));
             Check(Patch.Names.All(name=>File.ReadAllBytes(Patch.FileAt(root,name)).SequenceEqual(files[name])),"all files applied");
             Check(bindings.All(name=>File.ReadAllBytes(Patch.FileAt(root,name)).SequenceEqual(new byte[]{42})),"untouched local data");
         }finally{
@@ -98,6 +118,13 @@ static partial class Tests {
                 File.Delete(Patch.FileAt(stage,i+".next"));File.Delete(Patch.FileAt(stage,i+".previous"));
             }
             Directory.Delete(stage,false);
+            if(launch){
+                foreach(var part in new[]{"Native","dotnet"}){
+                    var dir=Path.Combine(root,"Engine",part);
+                    if(Directory.Exists(dir))Directory.Delete(dir,true);
+                }
+                File.Delete(Path.Combine(root,"Engine","DeskEngine.runtimeconfig.json"));
+            }
             foreach(string name in dirs)Directory.Delete(Path.Combine(root,name),false);
             Directory.Delete(root,false);
         }

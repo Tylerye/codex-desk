@@ -28,8 +28,10 @@ public struct SwitchService: SwitchServicing {
         let target: AccountProfile
         let originalActiveID: UUID?
         let originalProfile: AccountProfile?
+        let saved: Data?
         do {
             target = try await store.profile(id: targetID)
+            try await store.validateSavedProfile(target)
         } catch {
             throw OperationError.stage(.activateTargetCredential, error)
         }
@@ -42,17 +44,23 @@ public struct SwitchService: SwitchServicing {
                     throw AccountStoreError.activeProfileMissing
                 }
                 originalProfile = profile
+                saved = try await store.savedVersion(id: activeID)
             } else {
                 guard await !store.activeCredentialExists() else {
                     throw AccountStoreError.activeProfileMissing
                 }
                 originalProfile = nil
+                saved = nil
             }
         } catch {
             throw OperationError.stage(.saveCurrentCredential, error)
         }
 
         do {
+            if let originalProfile {
+                let live = try await codex.readIdentity(profileHome: await store.activeCodexHome())
+                guard live.matches(originalProfile) else { throw AccountStoreError.activeCredentialMismatch }
+            }
             try await desktop.closeDesktop()
         } catch {
             throw OperationError.stage(.closeDesktop, error)
@@ -64,17 +72,20 @@ public struct SwitchService: SwitchServicing {
                 guard identity.matches(originalProfile) else {
                     throw AccountStoreError.activeCredentialMismatch
                 }
-                try await store.saveCurrentCredential()
+                guard let saved else { throw AccountStoreError.activeCredentialMismatch }
+                try await store.saveCurrentCredential(expected: saved)
             } else if await store.activeCredentialExists() {
                 throw AccountStoreError.activeCredentialMismatch
             }
         } catch {
+            await reopenIfVerified(originalProfile)
             throw OperationError.stage(.saveCurrentCredential, error)
         }
 
         do {
             try await store.activateTargetCredential(id: targetID)
         } catch {
+            await reopenIfVerified(originalProfile)
             throw OperationError.stage(.activateTargetCredential, error)
         }
 
@@ -108,6 +119,14 @@ public struct SwitchService: SwitchServicing {
         }
     }
 
+    private func reopenIfVerified(_ original: AccountProfile?) async {
+        guard let original,
+              let registry = try? await store.loadRegistry(), registry.activeAccountID == original.id,
+              let live = try? await codex.readIdentity(profileHome: await store.activeCodexHome()),
+              live.matches(original) else { return }
+        try? await desktop.reopenDesktop()
+    }
+
     private func restoringOriginalCredential(
         originalActiveID: UUID?,
         failedStage: SwitchStage,
@@ -116,6 +135,7 @@ public struct SwitchService: SwitchServicing {
         do {
             if let originalActiveID {
                 try await store.restoreActiveCredential(id: originalActiveID)
+                await reopenIfVerified(try await store.profile(id: originalActiveID))
             } else {
                 try await store.clearActiveCredential()
             }

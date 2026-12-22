@@ -89,8 +89,10 @@ internal sealed class WindowPlacement {
         else if(!dialog)listBounds=null;
         Box actual;
         if(GetWindowRect(hwnd,out actual) && RectOf(actual)==r)return;
-        const uint keepZAndFocus=0x0004|0x0010;
-        if(!SetWindowPos(hwnd,IntPtr.Zero,(int)r.X,(int)r.Y,(int)r.Width,(int)r.Height,keepZAndFocus))
+        // The layered window paints its entire surface. Copying the old client
+        // pixels into the resized surface can flash the previous page.
+        const uint keepZAndFocus=0x0004|0x0010,noCopyBits=0x0100;
+        if(!SetWindowPos(hwnd,IntPtr.Zero,(int)r.X,(int)r.Y,(int)r.Width,(int)r.Height,keepZAndFocus|noCopyBits))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
 }

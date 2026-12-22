@@ -31,17 +31,34 @@ static partial class Tests {
         var path=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"Desk-Prefs-"+Guid.NewGuid().ToString("N")+".json");
         try{
             Check(prefs.Save(path) && DeskSettings.Load(path).Expanded==(SettingsSection.Appearance|SettingsSection.Voice),"legacy section defaults");
+            var older=DeskSettings.Load(path);
+            Check(!older.minimizeToTaskbar && !older.exitOnClose && !older.showOnStartup,"old settings default to tray");
+            prefs.minimizeToTaskbar=prefs.exitOnClose=prefs.showOnStartup=true;
             prefs.Expanded=0;
             Check(prefs.Save(path) && DeskSettings.Load(path).Expanded==0,"remember all collapsed");
             prefs.Expanded=SettingsSection.Voice|SettingsSection.Suggestions;
             prefs.preferSmaller=true;prefs.warningPercent=20;
             Check(prefs.Save(path),"save suggestion settings");
+            var selection=prefs.For(Guid.NewGuid());
+            for(int i=0;i<129;i++)selection.Remember(DeskSettings.Opaque(i.ToString()));
+            prefs.enabled[1]=false;
+            Check(prefs.Save(path) && DeskSettings.Load(path).selections.Single().folded.Count==128 &&
+                !selection.folded.Contains(DeskSettings.Opaque("0")) && !DeskSettings.Load(path).enabled[1],"129 folds preserve voice preferences");
             var copy=DeskSettings.Load(path);
+            Check(copy.minimizeToTaskbar && copy.exitOnClose && copy.showOnStartup,"persist tray opt-outs");
             Check(copy.Expanded==prefs.Expanded,"persist open sections");
             Check(copy.suggestProfile && copy.preferSmaller && copy.Warning==20,"reload suggestion settings");
         }finally{System.IO.File.Delete(path);}
         prefs.preferSmaller=false;prefs.warningPercent=0;
         Check(find().profile==a[4],"four exhausted accounts");
+        var activeSample=a[0].measured;
+        a[0].measured=now;
+        Profiles.CheckPoll(a[0],Guid.NewGuid());
+        Check(find()==null,"same second failed active poll blocks advice");
+        a[0].measured=activeSample;a[0].pollFailed=a[0].stale=false;
+        s.refreshFloor=now.AddSeconds(1);a[4].measured=now.AddSeconds(1);
+        Check(QuotaAdvice.Find(s,prefs,now.AddSeconds(1))==null,"failed active refresh blocks suggestion");
+        s.refreshFloor=DateTime.MinValue;a[4].measured=now;
         a[1].five=100;a[1].week=0;Check(find().profile==a[4],"zero week excludes full short window");
         a[1].week=45;Check(find().profile==a[1],"largest minimum");
         prefs.preferSmaller=true;Check(find().profile==a[4],"use smaller viable reserve");
@@ -95,7 +112,7 @@ static partial class Tests {
         Check(noData.quota==null,"expired snapshot not promoted");
         var recent=new Snapshot{quota=new Row{time=now.AddSeconds(5),week=15}};
         recent.UseActiveQuota(current,now.AddSeconds(10));
-        Check(recent.quota.week==15,"latest Codex data wins");
+        Check(recent.quota.week==15,"newer profile data wins");
         reg.activeAccountID=a;
         Check(Profiles.Map(reg,null,now).slots.Length==2,"no usage cache");
         view.slots[1].subscription="03.04.27";
@@ -110,6 +127,9 @@ static partial class Tests {
         Check(Profiles.Map(reg,cache,now).slots.Length==0,"unconfirmed");
         reg.activeAccountID=a;reg.accounts[1].id=a;
         Check(Profiles.Map(reg,cache,now).slots.Length==0,"duplicate registration");
+        reg.accounts=Enumerable.Range(0,101).Select(i=>new ProfileKey{id=Guid.NewGuid(),email=i+"@example.com"}).ToArray();
+        reg.activeAccountID=reg.accounts[0].id;
+        Check(Profiles.Map(reg,null,now).slots.Length==101,"existing overflow remains readable");
     }
     static string Event(string type,int sec){
         return "{\"timestamp\":\""+now.AddSeconds(sec).ToString("o")+"\",\"ordinal\":3,\"type\":\"event_msg\",\"payload\":{\"type\":\""+type+"\"}}\n";
@@ -128,7 +148,7 @@ static partial class Tests {
     }
     public static int Run(){
         try{
-            CheckAccounts();CheckAdvice();
+            CheckAccounts();CheckAdvice();CheckTotals();CheckTaskTokens();
             Check(DeskPaths.StoreFor(@"C:\Dummy",false)==@"C:\Dummy\CodexDesk\Profiles","isolated store");
             Check(DeskPaths.StoreFor(@"C:\Dummy",true)==@"C:\Dummy\Codex Account Switcher","shared store");
             Check(!DeskPaths.Local(@"\\host\path") && !DeskPaths.Local(@"C:\Profiles\..\Other"),"refuse unsafe root");

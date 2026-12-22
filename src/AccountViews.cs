@@ -53,7 +53,7 @@ partial class Pulse {
         SetText(b,bottom?"В начало ↑":"Еще "+Math.Max(1,n-to)+" ↓");
         Hint(b,bottom?"К первому аккаунту":"Показать следующие аккаунты");
         listNote.Text=state.manage?"Выбери профиль для удаления":
-            state.notice??("Всего аккаунтов "+n+(compact?"":"   Обновление каждые 3 мин"));
+            state.notice??("Всего аккаунтов: "+n+(compact?"":"   Обновление раз в минуту"));
         listNote.Foreground=art.B(state.manage?Danger:art.tone);
         Hint(listNote,listNote.Text);
         if(controls.ContainsKey("support")){
@@ -90,10 +90,12 @@ partial class Pulse {
         tags[item.id]=tag;
         var bottom=Columns(-1,0);
         string caption=item.plan??"Тариф неизвестен";
-        if(item.subscription!=null)caption=(item.plan??"Подписка")+" до "+item.subscription;
+        if(item.conflict)caption=item.Badge;
+        else if(item.subscription!=null)caption=(item.plan??"Подписка")+" до "+item.subscription;
+        if(item.invalid)caption=item.removable?"Переподключи профиль":"Проверь файл входа";
         var tariff=Put(bottom,Txt(caption,11.5,art.tone));
         Hint(tariff,"По данным последнего входа  "+caption);
-        Put(bottom,Txt("Сбросов "+(item.credits.HasValue?item.credits.ToString():"—"),11.5,art.tone),1);
+        Put(bottom,Txt("Сбросов: "+(item.credits.HasValue?item.credits.ToString():"—"),11.5,art.tone),1);
         return Space(Stack(Space(head,0,0,0,3),item.plan=="Pro" && !item.five.HasValue && item.week.HasValue ? (FrameworkElement)Space(Txt("Только недельный лимит",11.5,art.dim),0,4,0,4) : UsageLine("5 ч",item.five,item.fiveReset),UsageLine("7 д",item.week,item.weekReset),
             Space(bottom,0,3)),13,0,13);
     }
@@ -101,7 +103,10 @@ partial class Pulse {
         if(accountScroll==null)return;
         bool allowed=state.working==Operation.None && state.identity.Connected;
         controls["manage"].IsEnabled=allowed;
-        controls["add"].IsEnabled=controls["sync"].IsEnabled=allowed && !state.manage;
+        bool full=state.profiles.slots.Length>=Profiles.Capacity;
+        controls["sync"].IsEnabled=allowed && !state.manage;
+        controls["add"].IsEnabled=allowed && !state.manage && !full;
+        Hint(controls["add"],full?"Достигнут лимит в 100 профилей. Сначала освободи место":"Добавить профиль");
         controls["add"].Opacity=controls["sync"].Opacity=state.manage?.52:1;
         var manage=controls["manage"];
         SetText(manage,state.manage?"Готово":"Удаление");
@@ -118,27 +123,26 @@ partial class Pulse {
         SetText(controls["sync"],state.working==Operation.Refresh?"Обновляю":"Обновить");
         foreach(var slot in state.profiles.slots){
             Button b;if(!cards.TryGetValue(slot.id,out b))continue;
-            b.IsEnabled=allowed&&!slot.active;
-            bool deleting=state.manage && !slot.active;
-            bool suggestion=slot.id==compared && !state.manage && !slot.active;
+            b.IsEnabled=allowed&&!slot.active && (!slot.invalid || state.manage && slot.removable) && Profiles.DistinctWorkspace(state.profiles.slots,slot);
+            bool deleting=state.manage && !slot.active && b.IsEnabled;
             b.Background=slot.active?art.active:art.glass;
             b.Opacity=state.manage && slot.active?.62:1;
-            b.BorderBrush=suggestion?art.B(art.accent):deleting?art.B(art.light?"9FC43752":"8AFF8C9C"):art.outline;
+            b.BorderBrush=deleting?art.B(art.light?"9FC43752":"8AFF8C9C"):art.outline;
             var tag=tags[slot.id];
             tag.Background=deleting?art.B(art.light?"FFE1E7":"992F0414"):slot.active?art.B(art.light?"B5FFFFFF":"29FFFFFF"):Brushes.Transparent;
             tag.Padding=new Thickness(deleting || slot.active?7:0,0,deleting || slot.active?7:0,0);
             bins[slot.id].Visibility=deleting?Visibility.Visible:Visibility.Collapsed;
-            string label=slot.active?"Текущий":suggestion?"Подсказка":deleting?"Удалить":(slot.stale?"≈ ":"")+slot.age;
+            string label=slot.active?"Текущий":deleting?"Удалить":slot.invalid?"Проверь вход":(slot.stale?"≈ ":"")+slot.age;
             badges[slot.id].Text=label;
             badges[slot.id].Foreground=art.B(deleting?Danger:slot.active?art.ink:art.tone);
-            string info=slot.email+"  "+label+(slot.stale?"  Сохраненный замер":"");
+            string info=slot.Label+"  "+label+(slot.stale?"  Сохраненный замер":"");
             Hint(b,info);AutomationProperties.SetName(b,info);
         }
         UpdateRange();
     }
     void ToggleManage(){
         if(state.working!=Operation.None)return;
-        compared=Guid.Empty;state.manage=!state.manage;state.forwardManage=false;state.notice=null;
+        state.manage=!state.manage;state.forwardManage=false;state.notice=null;
         UpdateActions();
     }
     void Pick(Guid id){
@@ -150,9 +154,9 @@ partial class Pulse {
         cards.Clear();badges.Clear();
         columnCount=panelWidth>570 && state.profiles.slots.Length>=4?2:1;
         var add=ActionButton("add","Добавить",()=>{
-            if(state.Current==null || state.working!=Operation.None)return;
+            if(state.Current==null || state.working!=Operation.None || state.profiles.slots.Length>=Profiles.Capacity)return;
             copyLogin=false;
-            state.source=state.Current.id;state.target=null;state.pending=Operation.Add;state.page=Screen.Confirm;state.notice=null;Draw("cancel");
+            state.fromHome=false;state.suggestedReset=null;state.source=state.Current.id;state.target=null;state.pending=Operation.Add;state.page=Screen.Confirm;state.notice=null;Draw("cancel");
         },"plus");
         var manage=ActionButton("manage","Удаление",ToggleManage,"trash");
         var list=columnCount==1?Columns(-1):Columns(-1,7,-1);
@@ -187,10 +191,6 @@ partial class Pulse {
         return Stack(Space(Pair(add,manage),0,0,0,12),accountScroll);
     }
     void RefreshCards(Profiles next){
-        if(compared!=Guid.Empty){
-            var recommended=next.slots.FirstOrDefault(s=>s.id==compared);
-            if(recommended==null || !QuotaAdvice.Eligible(recommended,settings,DateTime.UtcNow))compared=Guid.Empty;
-        }
         if(!state.profiles.slots.Select(s=>s.id).SequenceEqual(next.slots.Select(s=>s.id))){
             RememberList();
             if(anchor!=Guid.Empty && !next.slots.Any(s=>s.id==anchor)){
@@ -202,7 +202,7 @@ partial class Pulse {
         var previous=state.profiles;state.profiles=next;
         foreach(var slot in next.slots){
             var old=previous.slots.First(x=>x.id==slot.id);
-            if(slot.plan!=old.plan || slot.email!=old.email || slot.five!=old.five || slot.week!=old.week || slot.subscription!=old.subscription ||
+            if(slot.workspace!=old.workspace || slot.removable!=old.removable || slot.invalid!=old.invalid || slot.conflict!=old.conflict || slot.plan!=old.plan || slot.email!=old.email || slot.five!=old.five || slot.week!=old.week || slot.subscription!=old.subscription ||
                slot.fiveReset!=old.fiveReset || slot.weekReset!=old.weekReset || slot.credits!=old.credits ||
                DateTime.Today!=listDate)
                 cards[slot.id].Content=CardContent(slot);
@@ -213,7 +213,7 @@ partial class Pulse {
     FrameworkElement Dialog(){
         bool failure=state.page==Screen.Error,add=state.pending==Operation.Add,remove=state.pending==Operation.Remove;
         var old=state.profiles.slots.FirstOrDefault(x=>x.id==state.source);
-        string address=state.target==null?"":state.target.email;
+        string address=state.target==null?"":state.target.Label;
         string title=failure?(state.pending==Operation.Switch?"Не удалось сменить аккаунт":"Операция не завершена"):
             add?"Добавить аккаунт?":remove?"Удалить профиль?":"Сменить аккаунт?";
         if(state.Locked && !add){
@@ -234,24 +234,53 @@ partial class Pulse {
             body.Children.Add(Para(demo && !snapshotMode?"Добавится демопрофиль\nБраузер не откроется":
                 "Для другого профиля браузера скопируй ссылку и открой ее на этом ПК\nНикому ее не отправляй",14,art.tone));
         }else{
-            if(!remove){
-                body.Children.Add(Para(old==null?"":old.email,15,art.tone));
+            bool sameAddress=!remove && old!=null && state.target!=null &&
+                String.Equals(old.email,state.target.email,StringComparison.OrdinalIgnoreCase);
+            if(sameAddress){
+                body.Children.Add(Space(Para(old.email,13,art.tone),0,0,0,12));
+                var pair=Columns(-1,25,-1);
+                Put(pair,Stack(Para("Сейчас",11.5,art.tone),Space(Para(old.Badge,13,null,600),0,4)));
+                Put(pair,Center(art.Icon("right",16)),1);
+                Put(pair,Stack(Para("После смены",11.5,art.tone),Space(Para(state.target.Badge,13,art.accent,600),0,4)),2);
+                body.Children.Add(Glass(pair,16,13));
+            }else if(!remove){
+                body.Children.Add(Para(old==null?"":old.Label,15,art.tone));
                 var down=art.Icon("right",19);down.RenderTransformOrigin=new Point(.5,.5);down.RenderTransform=new RotateTransform(90);
                 body.Children.Add(Space(Center(down),0,5,0,5));
             }
-            body.Children.Add(Para(address,16,null,600));
+            if(!sameAddress)body.Children.Add(Para(address,16,null,600));
             string message=remove?(demo?"Профиль исчезнет из демосписка":"Сохраненный вход удалится с этого компьютера"+
-                (DeskPaths.Legacy?"\nПрофиль общий со Switcher":"")):"Сначала сохрани работу\nCodex перезапустится и прервет задачи";
+                (DeskPaths.Legacy?"\nПрофиль общий со Switcher":"")):demo && !snapshotMode?"В демо твой вход в Codex останется прежним":"Сначала сохрани работу\nCodex перезапустится и прервет задачи";
             body.Children.Add(Space(Para(message,14,art.tone),4,12,4,0));
         }
-        Button cancel=ActionButton("cancel",failure?(state.identity.Connected?"К списку":"Проверить вход"):"Отмена",()=>History(false));
+        Button cancel=ActionButton("cancel",failure?(state.identity.Connected?(state.fromHome?"На главную":"К списку"):"Проверить вход"):"Отмена",()=>History(false));
         if(failure){
             body.Children.Add(Space(state.CanRetry()?(FrameworkElement)Pair(cancel,ActionButton("retry","Повторить",()=>{
                 if(!state.CanRetry())return;
                 state.page=Screen.Confirm;state.notice=null;Draw("cancel");
             },null,true)):cancel,0,20));
         }else{
-            Button confirm=ActionButton("confirm",add?"Открыть браузер":remove?"Удалить":"Сменить",()=>{copyLogin=false;Begin(state.pending);},null,true);
+            Button confirm=ActionButton("confirm",add?"Открыть браузер":remove?"Удалить":"Сменить",()=>{copyLogin=false;
+                if(state.suggestedReset.HasValue && state.pending==Operation.Switch){
+                    var current=state.Current;
+                    if(!demo){
+                        var fresh=Profiles.Get(true);
+                        var live=fresh.slots.SingleOrDefault(x=>x.active);
+                        if(current==null || live==null || live.id!=current.id || live.workspace!=current.workspace ||
+                           Profiles.Stamp()!=lastStamp){
+                            History(false);Stage("Профили изменились. Проверь вход");return;
+                        }
+                        state.profiles=fresh;
+                        state.data.UseActiveQuota(fresh,DateTime.UtcNow);
+                    }
+                    var suggestion=QuotaAdvice.Find(state,settings,DateTime.UtcNow,true);
+                    if(suggestion==null || suggestion.profile.id!=state.target.id || suggestion.reset!=state.suggestedReset ||
+                       suggestion.profile.workspace!=state.target.workspace || suggestion.profile.email!=state.target.email){
+                        History(false);Stage("Подсказка устарела. Обнови лимиты");return;
+                    }
+                }
+                Begin(state.pending);
+            },null,true);
             // A double click on a card must never accept the dialog appearing under it.
             confirm.PreviewMouseLeftButtonDown+=(o,e)=>{if(e.ClickCount>1)e.Handled=true;};
             confirm.PreviewKeyDown+=(o,e)=>{if(e.IsRepeat)e.Handled=true;};

@@ -14,5 +14,5 @@ if($LASTEXITCODE){throw "Platform compilation failed ($LASTEXITCODE)"}
 $flags=@('-O','-swift-version','6','-parse-as-library','-I',$bin,'-Xfrontend','-disable-autolink-library','-Xfrontend','swift_Builtin_float')
 & swiftc @flags -static -whole-module-optimization -module-name SwitcherCore -emit-module -emit-module-path "$bin\SwitcherCore.swiftmodule" -emit-object @core -o "$bin\core.obj"
 if($LASTEXITCODE){throw "Core compilation failed ($LASTEXITCODE)"}
-& swiftc @flags -module-name SwitcherHost @hostSources "$bin\core.obj" "$bin\platform.obj" -ladvapi32 -lole32 -o "$bin\SwitcherHost.exe"
+& swiftc @flags -module-name SwitcherHost @hostSources "$bin\core.obj" "$bin\platform.obj" -ladvapi32 -lole32 -lbcrypt -o "$bin\SwitcherHost.exe"
 if($LASTEXITCODE){throw "Host compilation failed ($LASTEXITCODE)"}

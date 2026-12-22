@@ -5,5 +5,9 @@
 // Platform primitives only; account policy is implemented in Swift.
 uint32_t switcher_restrict_path(const char *utf8_path, int directory);
 uint32_t switcher_atomic_write(const char *utf8_path, const void *bytes, size_t count);
+int switcher_digest(const void *bytes, size_t count, unsigned char *output);
+uint32_t switcher_file_status(const char *path);
+void *switcher_lock(const char *path);
+void switcher_unlock(void *handle);
 uint32_t switcher_check_path(const char *utf8_path);
 #endif

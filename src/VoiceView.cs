@@ -48,7 +48,7 @@ namespace HarnessPanel {
         bool VoiceVisible(){return state.page==Screen.Welcome && state.identity.New ||
             state.page==Screen.Settings && settings.IsOpen(SettingsSection.Voice);}
         void ResumeVoiceStatus(){
-            if(voiceTimer!=null && VoiceVisible() &&
+            if(!inTray && voiceTimer!=null && VoiceVisible() &&
                 WindowState==WindowState.Normal){voiceTimer.Start();CheckVoiceStatus();}
         }
         async void CheckVoiceStatus(){

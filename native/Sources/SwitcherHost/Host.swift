@@ -7,6 +7,7 @@ private struct Request: Decodable, Sendable {
     var accountID: UUID?
     var value: Bool?
     var language: String?
+    var proof: String?
     var error: String?
 }
 
@@ -64,10 +65,10 @@ private final class Host {
     }
 
     private func execute(_ request: Request) async throws {
-        if request.command == "initialize" {
+        if request.command == "initializeVerified" || request.command == "initialize" {
             guard controller == nil else { throw HostError.message("Already initialized.") }
             let environment = ProcessInfo.processInfo.environment
-            let store = AccountStore(baseURL: environment["CODEX_SWITCHER_DATA_HOME"].map { URL(fileURLWithPath: $0) })
+            let store = AccountStore(baseURL: environment["CODEX_SWITCHER_DATA_HOME"].map { URL(fileURLWithPath: $0) }, initialImportAllowed: request.command == "initializeVerified" && request.value == true, importProof: request.proof)
             let codex = CodexClient(openBrowser: { [self] url in
                 guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
                     throw HostError.message("Unsupported sign-in URL.")
@@ -93,7 +94,7 @@ private final class Host {
             await model.switchAccount(to: id)
         case "remove":
             guard let id = request.accountID else { throw HostError.message("Missing account ID.") }
-            await model.removeAccount(id: id)
+            await model.removeAccount(id: id, damaged: request.value == true, proof: request.proof)
         case "language":
             guard let raw = request.language, let language = AppLanguage(rawValue: raw) else {
                 throw HostError.message("Invalid language.")
@@ -122,7 +123,8 @@ private final class Host {
         guard let model = controller else { return }
         do {
             let bytes = try encoder.encode(model.snapshot)
-            let state = try JSONSerialization.jsonObject(with: bytes)
+            guard var state = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return }
+            state["pollID"] = model.pollID.uuidString
             send(["kind": "snapshot", "state": state])
         } catch { send(["kind": "protocolError", "error": "Could not encode account state."]) }
     }
@@ -150,6 +152,10 @@ private enum HostError: LocalizedError {
 @main
 struct SwitcherHost {
     static func main() async {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--desk-protocol"]) {
+            print("desk-host-104.3")
+            return
+        }
         let host = Host()
         await Task.detached {
             while let line = readLine() { await host.accept(line) }

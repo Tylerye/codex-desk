@@ -252,7 +252,7 @@ partial class Pulse {
         if(closed || demo || snapshotMode || !IsLoaded)return;
         try{
             TaskbarMark.RefreshBinaries();
-            if(refreshPin && File.Exists(TaskbarMark.Shortcut))TaskbarMark.RefreshButton(new WindowInteropHelper(this).Handle);
+            if(!inTray && IsVisible && refreshPin && File.Exists(TaskbarMark.Shortcut))TaskbarMark.RefreshButton(new WindowInteropHelper(this).Handle);
         }catch(COMException){}catch(IOException){}catch(UnauthorizedAccessException){}
     }
     void UpdateTaskbar(){
@@ -264,6 +264,7 @@ partial class Pulse {
         if(!demo && !snapshotMode && hwnd==IntPtr.Zero)return;
         byte[] bytes=TaskbarMark.Render(art,mark);
         var image=TaskbarMark.WindowIcon(bytes);
+        if(!snapshotMode)SetTrayImage(bytes);
         if(demo || snapshotMode){Icon=image;appliedIcon=stamp;return;}
         try{
             string path=TaskbarMark.Prepare(TaskbarMark.Folder,bytes);
@@ -271,7 +272,7 @@ partial class Pulse {
             refreshPin=TaskbarMark.ApplyShell(bytes);
             Icon=image;
             appliedIcon=stamp;SchedulePinRefresh(bytes);
-            if(IsLoaded && refreshPin)TaskbarMark.RefreshButton(hwnd);
+            if(!inTray && IsVisible && IsLoaded && refreshPin)TaskbarMark.RefreshButton(hwnd);
         }catch{Icon=image;state.notice="Windows не обновила значок на панели задач";}
     }
 }

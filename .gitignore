@@ -35,6 +35,16 @@ docs/*
 !docs/images/
 docs/images/*
 !docs/images/home.png
+!docs/images/ruby.png
+!docs/images/amber.png
+!docs/images/jade.png
+!docs/images/north.png
+!docs/images/linear-dark.png
+!docs/images/totals.png
+!docs/images/switch.png
+!docs/images/add.png
+!docs/images/light.png
+!docs/images/startup.png
 !docs/images/cover-ru.png
 !docs/images/cover-en.png
 !docs/images/welcome.png

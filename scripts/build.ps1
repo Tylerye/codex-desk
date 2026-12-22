@@ -72,6 +72,8 @@ if($RuntimeArchive){
     if($LASTEXITCODE){throw 'Engine compile failed'}
     [IO.File]::WriteAllText("$engine\DeskEngine.runtimeconfig.json",'{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"'+$runtime+'"}}}')
 }
+& "$engine\dotnet\dotnet.exe" "$engine\DeskEngine.dll" --verify-runtime
+if($LASTEXITCODE){throw 'Incompatible Desk host or invalid runtime'}
 Copy-DeskFile "$root\NOTICE" "$Output\NOTICE"
 Copy-DeskFile "$root\LICENSE" "$Output\LICENSE"
 Copy-DeskFile "$root\native\LICENSE" "$Output\Switcher-LICENSE.txt"

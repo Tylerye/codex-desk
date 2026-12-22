@@ -13,7 +13,7 @@ using System.Linq;
 namespace HarnessPanel {
 [DataContract] class ProfileKey {
     [DataMember] public Guid id;
-    [DataMember] public string email;
+    [DataMember] public string email,accountID;
 }
 [DataContract] class RegistryView {
     [DataMember] public ProfileKey[] accounts;
@@ -25,7 +25,7 @@ namespace HarnessPanel {
 }
 [DataContract] class Entry {
     [DataMember] public Guid profileID;
-    [DataMember] public string fetchedAt;
+    [DataMember] public string fetchedAt,pollID;
     [DataMember] public LocalUsage usage;
 }
 [DataContract] class UsageView {
@@ -35,7 +35,15 @@ class Slot {
     internal Guid id;
     internal bool active;
     internal int? five,week,credits;
-    internal string email,subscription,plan;
+    internal string email,subscription,plan,workspace;
+    internal bool conflict,invalid,removable,pollFailed;
+    internal string ticket;
+    internal Guid poll;
+    internal string Badge {get{
+        string type=plan=="Team"?"Business":plan??"Пространство";
+        return conflict && workspace!=null?type+"  #"+workspace.Substring(0,6):type;
+    }}
+    internal string Label {get{return (email??"Нет адреса")+(conflict?"  /  "+Badge:"");}}
     internal DateTime? fiveReset,weekReset;
     internal DateTime? measured;
     internal bool stale;
@@ -53,6 +61,13 @@ sealed class Identity {
 }
 class Profiles {
     public Slot[] slots=new Slot[0];
+    internal const int Capacity=100;
+    internal static bool DistinctWorkspace(Slot[] list,Slot slot){
+        var same=list.Where(x=>String.Equals(x.email,slot.email,StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(same.Length<2)return true;
+        return same.All(x=>x.workspace!=null && x.workspace.Length==64) &&
+            same.Select(x=>x.workspace.Substring(0,6)).Distinct().Count()==same.Length;
+    }
     public string message;
     public bool emptyStore;
     internal bool datesChecked;
@@ -83,17 +98,20 @@ class Profiles {
         return percent>=0 && percent<=100 && Time(reset)>now?percent:null;
     }
     public static Profiles Map(RegistryView r,UsageView cache,DateTime now){
-        if(r==null || r.accounts==null || r.accounts.Length<1 || r.accounts.Length>100 ||
+        if(r==null || r.accounts==null || r.accounts.Length<1 ||
            r.accounts.Any(p=>p==null || p.id==Guid.Empty) || r.accounts.Select(p=>p.id).Distinct().Count()!=r.accounts.Length ||
            r.accounts.Count(p=>p.id==r.activeAccountID)!=1)return new Profiles{message="Подключи текущий вход Codex"};
         var list=new List<Slot>();
         foreach(var p in r.accounts){
-            var v=new Slot{id=p.id,active=p.id==r.activeAccountID,email=p.email};
+            var v=new Slot{id=p.id,active=p.id==r.activeAccountID,email=p.email,
+                workspace=String.IsNullOrWhiteSpace(p.accountID)?null:DeskSettings.Opaque(p.accountID+"\n"+(p.email??"").ToUpperInvariant()),
+                conflict=r.accounts.Count(x=>String.Equals(x.email,p.email,StringComparison.OrdinalIgnoreCase))>1};
             list.Add(v);
             if(cache==null || cache.entries==null)continue;
             var matches=cache.entries.Where(x=>x!=null && x.profileID==p.id).ToArray();
             if(matches.Length!=1 || matches[0].usage==null)continue;
             var item=matches[0];
+            Guid.TryParse(item.pollID,out v.poll);
             var measured=Time(item.fetchedAt);
             double mins=(now-measured).TotalMinutes;
             if(mins<0 || mins>=1440){v.age="старые";continue;}
@@ -101,8 +119,8 @@ class Profiles {
             v.age=mins<1?"<1 мин":mins<60?(int)mins+" мин":(int)(mins/60)+" ч";
             v.five=Remaining(item.usage.fiveHourRemainingPercent,item.usage.fiveHourResetsAt,now);
             v.week=Remaining(item.usage.remainingPercent,item.usage.resetsAt,now);
-            if(v.five.HasValue)v.fiveReset=Time(item.usage.fiveHourResetsAt).ToLocalTime();
-            if(v.week.HasValue)v.weekReset=Time(item.usage.resetsAt).ToLocalTime();
+            if(v.five.HasValue)v.fiveReset=Time(item.usage.fiveHourResetsAt);
+            if(v.week.HasValue)v.weekReset=Time(item.usage.resetsAt);
             if(!v.stale && item.usage.resetCreditsRemaining>=0)v.credits=item.usage.resetCreditsRemaining;
         }
         return new Profiles{slots=list.ToArray()};
@@ -156,9 +174,13 @@ class Profiles {
             case 41:return "Неожиданный адрес входа";
             case 42:return "Браузер не открылся";
             case 43:return "Вход не завершен или профиль уже есть";
-            case 44:return "Удаление не подтверждено";
+            case 44:return "Обнови список и выбери профиль заново";
             case 46:return "Сначала подключи профиль Codex";
             case 48:return "Не удалось скопировать ссылку\nПопробуй снова или открой браузер";
+            case 50:return "Можно сохранить до 100 профилей";
+            case 51:return "Проверь сохраненный вход выбранного пространства";
+            case 52:return "Закрой Codex в другом сеансе Windows";
+            case 53:return "Не удалось проверить или сохранить текущий вход";
             case 49:return "Не удалось подтвердить сохранение входа\nПроверь список профилей";
             case 45:return "Проверь список аккаунтов";
             default:return "Проверь вход в Codex";
@@ -176,6 +198,9 @@ class Profiles {
         return "Проверь текущий вход перед повтором";
     }
     static readonly object TimeLock=new object();
+    internal static bool ValidCount(int count,int total,int existing){
+        return count>=0 && total>0 && count<=total && total<=Math.Max(Capacity,existing+1);
+    }
     internal sealed class Result {
         public string Summary;
         public string Problem;
@@ -190,10 +215,26 @@ class Profiles {
             }
         }
     }
+    static Guid lastPoll;
+    static HashSet<Guid> removableSlots=new HashSet<Guid>();
+    internal static void CheckPoll(Slot row,Guid poll){
+        if(poll==Guid.Empty || row.poll==poll)return;
+        row.pollFailed=row.stale=true;row.credits=null;
+    }
+    static HashSet<Guid> invalidSlots=new HashSet<Guid>();
     static Dictionary<Guid,string> dates=new Dictionary<Guid,string>();
+    static Dictionary<Guid,string> tickets=new Dictionary<Guid,string>();
     static Dictionary<Guid,string> plans=new Dictionary<Guid,string>();
     internal static void AttachDates(Profiles v){
         lock(TimeLock)foreach(var row in v.slots){
+            CheckPoll(row,lastPoll);
+            tickets.TryGetValue(row.id,out row.ticket);
+            if(invalidSlots.Contains(row.id)){
+                row.removable=removableSlots.Contains(row.id);
+                row.invalid=true;row.five=row.week=row.credits=null;row.measured=null;
+                row.fiveReset=row.weekReset=null;row.age="Проверь вход";
+                continue;
+            }
             dates.TryGetValue(row.id,out row.subscription);
             plans.TryGetValue(row.id,out row.plan);
         }
@@ -249,7 +290,7 @@ class Profiles {
     }
     internal static int Request(Guid target,Guid active,string expectedEmail,bool fixture=false,Action<string> progress=null,
             bool add=false,bool remove=false,CancellationToken cancel=default(CancellationToken),bool bootstrap=false,
-            string identityKey=null,Action<Guid> verified=null,Result result=null,bool recover=false,bool copyLogin=false){
+            string identityKey=null,Action<Guid> verified=null,Result result=null,bool recover=false,bool copyLogin=false,string workspace=null,bool damaged=false,string ticket=null){
         bool change=target!=Guid.Empty && !remove;
         if(add && (remove || target!=Guid.Empty) || remove && target==Guid.Empty)return 13;
         if(result==null)result=new Result();
@@ -262,19 +303,25 @@ class Profiles {
             if(bootstrap){
                 if(active!=Guid.Empty || target!=Guid.Empty || slots.Length!=0 || add || remove || fixture || !before.emptyStore)return 13;
             }else if(active==Guid.Empty || !slots.Any(s=>s.id==active&&s.active))return 13;
+            if(add && slots.Length>=Capacity)return 50;
             if((change||remove) && (!Valid(slots,target,active)||string.IsNullOrWhiteSpace(expectedEmail)||
-                slots.Single(s=>s.id==target).email!=expectedEmail || slots.Count(s=>String.Equals(s.email,expectedEmail,StringComparison.OrdinalIgnoreCase))!=1))return 13;
+                slots.Single(s=>s.id==target).email!=expectedEmail || !fixture && (workspace==null || slots.Single(s=>s.id==target).workspace!=workspace || !DistinctWorkspace(slots,slots.Single(s=>s.id==target)))))return 13;
+            if(remove && !fixture && String.IsNullOrEmpty(ticket))return 44;
             var psi=EngineStart(fixture?" --fixture":"");
             step=21;
             using(var child=Process.Start(psi)){
                 step=22;
                 child.ErrorDataReceived+=(o,e)=>{};child.BeginErrorReadLine();
-                string op=recover?"connect-current":bootstrap?"bootstrap":add?(copyLogin?"add-copy":"add"):remove?"remove-confirmed":change?"switch-confirmed":"refresh";
-                byte[] command=Encoding.ASCII.GetBytes(op+" "+active.ToString("N")+" "+target.ToString("N")+(fixture?"":" "+identityKey)+"\n");
+                string op=recover?"connect-current":bootstrap?"bootstrap":add?(copyLogin?"add-copy":"add"):remove?(damaged?"remove-damaged":"remove-confirmed"):change?"switch-confirmed":"refresh";
+                byte[] command=Encoding.ASCII.GetBytes(op+" "+active.ToString("N")+" "+target.ToString("N")+(fixture?"":" "+identityKey+(change||remove?" "+workspace:"")+(remove?" "+ticket:""))+"\n");
                 child.StandardInput.BaseStream.Write(command,0,command.Length);
                 child.StandardInput.BaseStream.Flush();
                 if(!add)child.StandardInput.Close();
                 using(var registration=add?cancel.Register(()=>{try{child.StandardInput.Close();}catch(Exception){}}):default(CancellationTokenRegistration)){
+                Guid poll=Guid.Empty;
+                var confirmed=new Dictionary<Guid,string>();
+                var removable=new HashSet<Guid>();
+                var invalid=new HashSet<Guid>();
                 var fresh=new Dictionary<Guid,string>();var labels=new Dictionary<Guid,string>();
                 string line;bool seen=false;
                 step=23;
@@ -296,17 +343,24 @@ class Profiles {
                     string[] parts=line.Split(' ');
                     int count,total;
                     if(parts.Length==4 && parts[0]=="quota-error" && int.TryParse(parts[2],out count) &&
-                       int.TryParse(parts[3],out total) && count>=0 && count<total && total<=100){
+                       int.TryParse(parts[3],out total) && count<total && ValidCount(count,total,slots.Length)){
                         result.Summary=count==0?"Лимиты не получены":"Обновлено "+count+" из "+total;
                         result.Problem=Result.Diagnosis(parts[1]);continue;
                     }
                     if(parts.Length==3 && parts[0]=="quotas" && int.TryParse(parts[1],out count) && int.TryParse(parts[2],out total)
-                       && count>=0 && total>0 && count<=total && total<=100){
+                       && ValidCount(count,total,slots.Length)){
                         result.Summary=count==total?"Лимиты обновлены  "+count+" из "+total:"Обновлено "+count+" из "+total;
                         if(progress!=null)progress((add?"Профиль сохранен\n":"")+"Обновляю лимиты  "+count+" из "+total);
                         continue;
                     }
                     Guid id;DateTime t;
+                    if(parts.Length==3 && parts[0]=="ticket" && Guid.TryParseExact(parts[1],"N",out id) &&
+                       parts[2].Length==64 && parts[2].All(Uri.IsHexDigit)){confirmed[id]=parts[2];continue;}
+                    if(parts.Length==2 && parts[0]=="poll" && Guid.TryParseExact(parts[1],"N",out id)){poll=id;continue;}
+                    if((parts.Length==2 || parts.Length==3 && parts[2]=="removable") && parts[0]=="invalid" && Guid.TryParseExact(parts[1],"N",out id)){
+                        if(parts.Length==3)removable.Add(id);
+                        invalid.Add(id);continue;
+                    }
                     if(parts.Length==3 && parts[0]=="plan" && Guid.TryParseExact(parts[1],"N",out id) &&
                        new[]{"Free","Go","Plus","Pro","Team","Business","Enterprise","Edu"}.Contains(parts[2])){
                         labels[id]=parts[2];continue;
@@ -326,9 +380,11 @@ class Profiles {
                 if(bootstrap && after.Count(s=>s.active)!=1)return 28;
                 if(recover && (after.Count(s=>s.active)!=1 || slots.Any(s=>!after.Any(a=>a.id==s.id))))return 45;
                 if(!recover && !bootstrap && !after.Any(s=>s.active && s.id==(change?target:active)))return 14;
+                if(change && !new HashSet<Guid>(slots.Select(s=>s.id)).SetEquals(after.Select(s=>s.id)))return 13;
                 if(remove && !new HashSet<Guid>(slots.Where(s=>s.id!=target).Select(s=>s.id)).SetEquals(after.Select(s=>s.id)))return 44;
                 if(add && (after.Length!=slots.Length+1 || slots.Any(s=>!after.Any(a=>a.id==s.id))))return 45;
-                lock(TimeLock){dates=fresh;plans=labels;}
+                if(poll==Guid.Empty)return 24;
+                lock(TimeLock){lastPoll=poll;tickets=confirmed;removableSlots=removable;dates=fresh;plans=labels;invalidSlots=invalid;}
                 return 0;
                 }
             }

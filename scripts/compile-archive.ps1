@@ -19,6 +19,7 @@ try {
     try {
         foreach($entry in $zip.Entries){
             if($entry.FullName -notmatch $prefix){continue}
+            if($Matches[1] -eq 'Native/SwitcherHost.exe'){continue}
             $dest=[IO.Path]::GetFullPath((Join-Path $Engine $Matches[1]))
             if(!$dest.StartsWith($Engine+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected entry'}
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
@@ -27,6 +28,9 @@ try {
     } finally {$zip.Dispose()}
 } finally {$inputArchive.Dispose()}
 $payload=Join-Path $Engine 'Native'
+$buildDir=Join-Path (Split-Path $Manifest) 'host'
+& "$PSScriptRoot\compile-host.ps1" -Native (Join-Path (Split-Path $PSScriptRoot) 'native') -Bin $buildDir
+[IO.File]::Copy("$buildDir\SwitcherHost.exe","$payload\SwitcherHost.exe",$false)
 $hashes=foreach($f in Get-ChildItem -LiteralPath $payload -File | Sort-Object Name){
     '{"'+$f.Name+'","'+(Get-FileHash -LiteralPath $f.FullName).Hash+'"}'
 }

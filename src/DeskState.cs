@@ -16,6 +16,8 @@ sealed class DeskState {
     public string notice,error;
     public long epoch;
     public DateTime boundary=DateTime.MinValue;
+    // A recent cached value can still predate a failed refresh.
+    internal DateTime refreshFloor;
     public Snapshot data=new Snapshot();
     public string chosen;
     public readonly HashSet<string> folded=new HashSet<string>();
@@ -25,7 +27,7 @@ sealed class DeskState {
     public Row Selected {get{return data.rows.FirstOrDefault(x=>x.id==chosen);}}
     public bool Locked {get{return working!=Operation.None && !verified && working!=Operation.Refresh;}}
     public void Clear(DateTime since){
-        epoch++;boundary=since;data=new Snapshot();chosen=null;order.Clear();folded.Clear();expanded.Clear();
+        epoch++;refreshFloor=DateTime.MinValue;boundary=since;data=new Snapshot();chosen=null;order.Clear();folded.Clear();expanded.Clear();
     }
     public void Apply(Snapshot next,Selection saved){
         if(data.launch!=next.launch && data.launch!=default(DateTime)){order.Clear();chosen=null;folded.Clear();}
@@ -49,19 +51,23 @@ sealed class DeskState {
             ?? next.rows.OrderByDescending(r=>r.lastEvent).FirstOrDefault();
         chosen=restored==null?null:restored.id;
     }
-    public bool Choose(Slot slot){
+    internal bool fromHome;
+    internal DateTime? suggestedReset;
+    public bool Choose(Slot slot,bool direct=false){
         var current=Current;
-        if(page!=Screen.Accounts || working!=Operation.None || current==null || slot==null || current.id!=identity.active ||
-           slot.active || String.IsNullOrWhiteSpace(slot.email) ||
-           profiles.slots.Count(s=>String.Equals(s.email,slot.email,StringComparison.OrdinalIgnoreCase))!=1 ||
+        if((direct ? page!=Screen.Home || !identity.Connected : page!=Screen.Accounts) || working!=Operation.None || current==null || slot==null || current.id!=identity.active ||
+           slot.active || !profiles.slots.Contains(slot) || String.IsNullOrWhiteSpace(slot.email) ||
+           slot.invalid && (!manage || direct || !slot.removable) || !Profiles.DistinctWorkspace(profiles.slots,slot) ||
            !Profiles.Valid(profiles.slots,slot.id,current.id))return false;
+        fromHome=direct;suggestedReset=null;
+        if(direct)manage=false;
         target=slot;source=current.id;pending=manage?Operation.Remove:Operation.Switch;
         page=Screen.Confirm;notice=null;return true;
     }
     public bool CanRetry(){
         return pending==Operation.Switch && Current!=null && identity.active==source && Current.id==source &&
             target!=null && Profiles.Valid(profiles.slots,target.id,source) &&
-            profiles.slots.Any(s=>s.id==target.id && s.email==target.email);
+            profiles.slots.Any(s=>s.id==target.id && s.email==target.email && s.workspace==target.workspace && !s.invalid);
     }
     internal static Outcome SwitchResult(int code,Guid from,Guid to,Guid actual){
         if(actual==Guid.Empty || from==to)return Outcome.Unknown;
