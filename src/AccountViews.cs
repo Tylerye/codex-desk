@@ -9,104 +9,137 @@ using System.Windows.Input;
 
 namespace HarnessPanel {
 partial class Pulse {
-    const int Pitch=116;
+    AccountLayout layout;
     internal ScrollViewer accountScroll;
     internal int columnCount;
     Guid anchor,focusedSlot;
     double rowOffset;
-    TextBlock listNote;
-    DateTime listDate=DateTime.Today;
+    bool restoringList,sortLayoutPending;
+    TextBlock listNote,pollNote;
+    long listMinute;
     readonly Dictionary<Guid,Button> cards=new Dictionary<Guid,Button>();
     readonly Dictionary<Guid,TextBlock> badges=new Dictionary<Guid,TextBlock>();
     readonly Dictionary<Guid,Border> tags=new Dictionary<Guid,Border>();
     readonly Dictionary<Guid,FrameworkElement> bins=new Dictionary<Guid,FrameworkElement>();
 
+    AccountLayout LayoutFor(Profiles profiles){
+        return new AccountLayout(profiles.slots,settings,panelWidth>570,DateTime.UtcNow,state.refreshFloor);
+    }
     void RememberList(){
-        if(accountScroll==null || columnCount==0 || accountScroll.ScrollableHeight<=0 && !accountScroll.IsArrangeValid)return;
+        if(accountScroll==null || layout==null || !accountScroll.IsArrangeValid)return;
         double offset=accountScroll.VerticalOffset;
-        int i=(int)Math.Floor(offset/Pitch)*columnCount;
-        var list=state.profiles.slots;
-        if(i<list.Length){anchor=list[i].id;rowOffset=offset%Pitch;}
+        var top=layout.cells.FirstOrDefault(x=>x.y+x.stride>offset);
+        if(top!=null){anchor=top.slot.id;rowOffset=offset-top.y;}
         foreach(var p in cards)if(p.Value.IsKeyboardFocused)focusedSlot=p.Key;
     }
     void RestoreList(){
-        int index=Array.FindIndex(state.profiles.slots,x=>x.id==anchor);
-        double offset=index>=0?Math.Max(0,index/columnCount*Pitch+rowOffset):0;
-        if(focusedSlot!=Guid.Empty){
-            int focused=Array.FindIndex(state.profiles.slots,x=>x.id==focusedSlot);
-            if(focused>=0){
-                double y=focused/columnCount*Pitch;
-                if(y<offset)offset=y;
-                else if(y+Pitch-7>offset+accountScroll.ViewportHeight)offset=y+Pitch-7-accountScroll.ViewportHeight;
-            }
-        }
-        accountScroll.ScrollToVerticalOffset(offset);accountScroll.UpdateLayout();UpdateRange();
+        AccountLayout.Cell top,focus;
+        double offset=layout.positions.TryGetValue(anchor,out top)?Math.Max(0,top.y+Math.Min(rowOffset,top.stride-8)):0;
+        if(layout.positions.TryGetValue(focusedSlot,out focus)){
+            if(focus.y<offset)offset=focus.y;
+            else if(focus.y+focus.stride-7>offset+accountScroll.ViewportHeight)
+                offset=focus.y+focus.stride-7-accountScroll.ViewportHeight;
+        }else focusedSlot=Guid.Empty;
+        restoringList=true;
+        try{accountScroll.ScrollToVerticalOffset(offset);accountScroll.UpdateLayout();UpdateRange();}
+        finally{restoringList=false;}
+    }
+    void RestoreCardFocus(){
+        Button target;
+        if(!keyboardMode || snapshotMode || focusedSlot==Guid.Empty || !cards.TryGetValue(focusedSlot,out target) ||
+            !target.IsEnabled || picker!=null || target.IsKeyboardFocused)return;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,new Action(()=>{
+            if(!closed && IsActive && target.IsEnabled && target.IsVisible && picker==null &&
+               (Keyboard.FocusedElement==null || !IsKeyboardFocusWithin || Keyboard.FocusedElement==this))target.Focus();
+        }));
     }
     void UpdateRange(){
         if(accountScroll==null || !controls.ContainsKey("more"))return;
         int n=state.profiles.slots.Length;
         double offset=accountScroll.VerticalOffset,view=accountScroll.ViewportHeight;
         bool more=accountScroll.ScrollableHeight>2,bottom=accountScroll.ScrollableHeight-offset<2;
-        int to=Math.Min(n,(int)Math.Floor((offset+view+(Pitch+7)/2.0)/Pitch)*columnCount);
+        int to=layout.cells.Count(x=>x.y+(x.stride-7)/2.0<=offset+view);
+        if(controls.ContainsKey("current")){
+            AccountLayout.Cell cell;
+            bool visible=layout.positions.TryGetValue(state.identity.active,out cell) &&
+                (cell.y<offset-1 || cell.y+cell.stride-7>offset+view+1);
+            var jump=controls["current"];
+            jump.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+            SetText(jump,cell!=null && cell.y<offset?"Текущий ↑":"Текущий ↓");
+        }
         var b=controls["more"];
         b.Visibility=more?Visibility.Visible:Visibility.Collapsed;
         SetText(b,bottom?"В начало ↑":"Еще "+Math.Max(1,n-to)+" ↓");
         Hint(b,bottom?"К первому аккаунту":"Показать следующие аккаунты");
         listNote.Text=state.manage?"Выбери профиль для удаления":
-            state.notice??("Всего аккаунтов: "+n+(compact?"":"   Обновление раз в минуту"));
+            state.notice??("Всего аккаунтов: "+n+(compact?"":"   Интервал "+settings.Minutes+" мин"));
         listNote.Foreground=art.B(state.manage?Danger:art.tone);
         Hint(listNote,listNote.Text);
         if(controls.ContainsKey("support")){
             var support=controls["support"];
             var show=!state.manage && quotaProblem!=null && state.working==Operation.None;
             support.Visibility=show?Visibility.Visible:Visibility.Collapsed;
-            if(show){
-                var text=(TextBlock)support.Content;
-                text.Text=quotaProblem+"\nНаписать @Tylerye в Telegram";
-            }
+            pollNote.Visibility=support.Visibility;
+            pollNote.Text=show?quotaProblem:"";
         }
     }
     void NextProfiles(){
         var s=accountScroll;
         if(s==null)return;
-        s.ScrollToVerticalOffset(s.ScrollableHeight-s.VerticalOffset<2?0:s.VerticalOffset+Math.Max(Pitch,Math.Floor((s.ViewportHeight+7)/Pitch)*Pitch));
+        if(s.ScrollableHeight-s.VerticalOffset<2){s.ScrollToTop();return;}
+        var next=layout.cells.OrderBy(x=>x.y).FirstOrDefault(x=>x.y>s.VerticalOffset+1 && x.y+x.stride-7>s.VerticalOffset+s.ViewportHeight+1);
+        double top=next==null?s.ScrollableHeight:next.y-(next.heading==null?0:AccountLayout.Header);
+        s.ScrollToVerticalOffset(top>s.VerticalOffset+1?top:s.VerticalOffset+s.ViewportHeight);
     }
     FrameworkElement UsageLine(string title,int? n,DateTime? reset){
         var grid=Columns(36,-1,43,compact?83:96);
         grid.Height=23;
         Put(grid,Txt(title,12,art.tone,500));Put(grid,art.Meter(n/100.0),1);
         var percent=Put(grid,Txt(n.HasValue?n+"%":"—",12,null,600),2);percent.TextAlignment=TextAlignment.Right;
-        string when=reset.HasValue?Art.ResetLabel(reset,DateTime.Now,true):"—";
-        var label=Put(grid,Txt(when,11.5,art.tone),3);label.TextAlignment=TextAlignment.Right;OnlyWhenCut(label,label,when);
+        var label=Put(grid,ResetText(reset,11.5,true),3);label.TextAlignment=TextAlignment.Right;
         return grid;
     }
     string Danger {get{return art.light?"A91936":"FFBEC6";}}
+    internal static string PollHint(Slot item){
+        return "Нет свежего замера\n"+(item.pollProblem??"Нажми «Обновить», чтобы повторить");
+    }
     UIElement CardContent(Slot item){
         var head=Columns(-1,0);
         var title=Put(head,Txt(item.email??"Нет адреса",14,null,600));
+        OnlyWhenCut(title,title,item.email??"Нет адреса");
         var badge=Txt("",11.5,art.tone,500);badges[item.id]=badge;
         var bin=Space(art.Icon("trash",13,Danger),0,0,4);bins[item.id]=bin;
         var tag=Put(head,Space(new Border{CornerRadius=new CornerRadius(9),Child=Line(bin,badge),Height=21},5),1);
         tags[item.id]=tag;
         var bottom=Columns(-1,0);
-        string caption=item.plan??"Тариф неизвестен";
+        string caption=item.DisplayPlan??"Тариф неизвестен";
         if(item.conflict)caption=item.Badge;
-        else if(item.subscription!=null)caption=(item.plan??"Подписка")+" до "+item.subscription;
+        else if(item.subscription!=null)caption=(item.DisplayPlan??"Подписка")+" до "+item.subscription;
         if(item.invalid)caption=item.removable?"Переподключи профиль":"Проверь файл входа";
         var tariff=Put(bottom,Txt(caption,11.5,art.tone));
         Hint(tariff,"По данным последнего входа  "+caption);
-        Put(bottom,Txt("Сбросов: "+(item.credits.HasValue?item.credits.ToString():"—"),11.5,art.tone),1);
-        return Space(Stack(Space(head,0,0,0,3),item.plan=="Pro" && !item.five.HasValue && item.week.HasValue ? (FrameworkElement)Space(Txt("Только недельный лимит",11.5,art.dim),0,4,0,4) : UsageLine("5 ч",item.five,item.fiveReset),UsageLine("7 д",item.week,item.weekReset),
-            Space(bottom,0,3)),13,0,13);
+        bool failed=item.pollFailed && !item.invalid;
+        var detail=Put(bottom,Txt(failed?"Сбой обновления":item.waiting?"Ждем замер":"Сбросов: "+(item.credits.HasValue?item.credits.ToString():"—"),11.5,failed?Danger:art.tone),1);
+        if(failed)Hint(detail,PollHint(item));
+        FrameworkElement five=item.SingleWindow?
+            (FrameworkElement)Space(Txt(item.Monthly?"Месячный лимит":"Недельный лимит",11.5,art.tone,500),0,4,0,4):UsageLine("5 ч",item.five,item.fiveReset);
+        var week=UsageLine(item.Monthly?"Мес":"7 д",item.LongValue,item.LongReset);
+        if(layout.positions[item.id].stride==AccountLayout.LineHeight){
+            var row=Columns(-1,18,-1);
+            Put(row,Stack(Space(head,0,0,0,5),bottom));
+            Put(row,Stack(five,week),2);
+            return Space(row,14,0,14);
+        }
+        return Space(Stack(Space(head,0,0,0,3),five,week,Space(bottom,0,3)),13,0,13);
     }
     void UpdateActions(){
-        if(accountScroll==null)return;
+        if(accountScroll==null || sortLayoutPending)return;
         bool allowed=state.working==Operation.None && state.identity.Connected;
         controls["manage"].IsEnabled=allowed;
         bool full=state.profiles.slots.Length>=Profiles.Capacity;
         controls["sync"].IsEnabled=allowed && !state.manage;
         controls["add"].IsEnabled=allowed && !state.manage && !full;
-        Hint(controls["add"],full?"Достигнут лимит в 100 профилей. Сначала освободи место":"Добавить профиль");
+        Hint(controls["add"],full?"Уже есть 100 профилей\nСначала освободи место":"Добавить профиль");
         controls["add"].Opacity=controls["sync"].Opacity=state.manage?.52:1;
         var manage=controls["manage"];
         SetText(manage,state.manage?"Готово":"Удаление");
@@ -120,9 +153,11 @@ partial class Pulse {
             var mark=Space(art.Icon(glyph,17,state.manage?Danger:art.tone),0,0,7);mark.Tag=glyph;
             group.Children.Insert(0,mark);
         }
-        SetText(controls["sync"],state.working==Operation.Refresh?"Обновляю":"Обновить");
+        SetText(controls["sync"],state.QuotasPending?"Обновляю":"Обновить");
+        var now=DateTime.UtcNow;
         foreach(var slot in state.profiles.slots){
             Button b;if(!cards.TryGetValue(slot.id,out b))continue;
+            if(b.IsKeyboardFocused && !allowed)focusedSlot=slot.id;
             b.IsEnabled=allowed&&!slot.active && (!slot.invalid || state.manage && slot.removable) && Profiles.DistinctWorkspace(state.profiles.slots,slot);
             bool deleting=state.manage && !slot.active && b.IsEnabled;
             b.Background=slot.active?art.active:art.glass;
@@ -132,13 +167,18 @@ partial class Pulse {
             tag.Background=deleting?art.B(art.light?"FFE1E7":"992F0414"):slot.active?art.B(art.light?"B5FFFFFF":"29FFFFFF"):Brushes.Transparent;
             tag.Padding=new Thickness(deleting || slot.active?7:0,0,deleting || slot.active?7:0,0);
             bins[slot.id].Visibility=deleting?Visibility.Visible:Visibility.Collapsed;
-            string label=slot.active?"Текущий":deleting?"Удалить":slot.invalid?"Проверь вход":(slot.stale?"≈ ":"")+slot.age;
+            bool saved=slot.stale || slot.measured.HasValue && (slot.measured<state.refreshFloor || !QuotaAdvice.Fresh(slot.measured,now));
+            string label=slot.active?"Текущий":deleting?"Удалить":slot.invalid?"Проверь вход":(saved?"≈ ":"")+slot.age;
             badges[slot.id].Text=label;
             badges[slot.id].Foreground=art.B(deleting?Danger:slot.active?art.ink:art.tone);
-            string info=slot.Label+"  "+label+(slot.stale?"  Сохраненный замер":"");
-            Hint(b,info);AutomationProperties.SetName(b,info);
+            string info=slot.Label+"  "+label+(slot.pollFailed?"\n"+PollHint(slot):saved?"  Сохраненный замер":"");
+            string details=info;
+            if(slot.fiveReset.HasValue)details+="\n5 ч — "+Art.ExactReset(slot.fiveReset);
+            if(slot.LongReset.HasValue)details+=(slot.Monthly?"\nМесяц — ":"\n7 д — ")+Art.ExactReset(slot.LongReset);
+            AutomationProperties.SetName(b,info);AutomationProperties.SetHelpText(b,details);
         }
         UpdateRange();
+        if(allowed && accountScroll.IsLoaded)RestoreCardFocus();
     }
     void ToggleManage(){
         if(state.working!=Operation.None)return;
@@ -150,64 +190,150 @@ partial class Pulse {
         if(!state.Choose(slot)){state.notice="Проверь текущий вход и адрес профиля";UpdateRange();return;}
         focusedSlot=id;Draw("cancel");
     }
+    static readonly string[] SortLabels={"Сортировка","По остатку","По сбросу","По адресу"};
+    static readonly string[] SortTitles={"Исходный порядок","Сначала больший остаток","Сначала ближайший сброс","Адрес от А до Я"};
+    void ChangeOrder(string focus){
+        // A new order starts at its first result. Keep the same row for view-only changes.
+        anchor=focusedSlot=Guid.Empty;rowOffset=0;accountScroll=null;
+        Draw(focus);SaveSoon();
+    }
+    void SortMenu(){
+        var options=Stack();
+        for(int i=0;i<SortTitles.Length;i++){
+            int key=i;
+            var line=Columns(-1,20);
+            Put(line,Txt(SortTitles[i],13.5,null,settings.Order==i?600:400));
+            if(settings.Order==i)Put(line,art.Icon("check",16,art.accent),1);
+            var b=Btn("pick:sort"+i,SortTitles[i],Space(line,10,0,4),()=>{
+                if(settings.Order==key){DismissPicker(true);return;}
+                settings.accountOrder=key;ChangeOrder("sort");
+            },35,10,false);
+            if(settings.Order==i)b.Background=art.active;
+            b.PreviewKeyDown+=(o,e)=>{
+                if(e.Key!=Key.Up && e.Key!=Key.Down)return;
+                e.Handled=true;controls["pick:sort"+((key+(e.Key==Key.Up?3:1))%4)].Focus();
+            };
+            options.Children.Add(b);
+        }
+        options.Children.Add(Space(Txt("При сортировке по остатку сравниваем меньший из доступных процентов",11.5,art.tone,400,true),10,5,10,6));
+        ShowPicker("sort",options,236,controls["pick:sort"+settings.Order],false);
+    }
+    FrameworkElement AccountTools(Button add,Button manage){
+        bool wide=panelWidth>570;
+        var group=ActionButton("plans","По тарифам",()=>{
+            settings.groupPlans=!settings.groupPlans;ChangeOrder("plans");
+        },settings.groupPlans?"check":"layers",false,36);
+        group.Background=settings.groupPlans?art.active:art.glass;
+        AutomationProperties.SetItemStatus(group,settings.groupPlans?"Включено":"Выключено");
+        var sort=Btn("sort","Сортировка — "+SortTitles[settings.Order],
+            Center(Line(Txt(SortLabels[settings.Order],13,null,500),Space(art.Icon("down",15,art.tone),6))),SortMenu,36);
+        Hint(sort,SortTitles[settings.Order]);
+        var tools=Pair(group,sort);
+        if(!wide)return Stack(tools,Space(Pair(add,manage),0,7));
+        var mode=ChoiceRow("view:",new[]{"Список","Сетка"},columnCount-1,index=>{
+            if(settings.accountGrid==(index==1))return;
+            settings.accountGrid=index==1;Draw("view:"+index);SaveSoon();
+        });
+        if(panelWidth<680){
+            var top=Columns(170,10,-1);
+            Put(top,mode);Put(top,tools,2);
+            return Stack(top,Space(Pair(add,manage),0,7));
+        }
+        var row=Columns(150,8,-1,16,228);
+        Put(row,mode);Put(row,tools,2);Put(row,Pair(add,manage),4);
+        return row;
+    }
     FrameworkElement AccountList(){
         cards.Clear();badges.Clear();
-        columnCount=panelWidth>570 && state.profiles.slots.Length>=4?2:1;
+        layout=LayoutFor(state.profiles);columnCount=layout.columns;
+        listMinute=DateTime.UtcNow.Ticks/TimeSpan.TicksPerMinute;
         var add=ActionButton("add","Добавить",()=>{
             if(state.Current==null || state.working!=Operation.None || state.profiles.slots.Length>=Profiles.Capacity)return;
             copyLogin=false;
             state.fromHome=false;state.suggestedReset=null;state.source=state.Current.id;state.target=null;state.pending=Operation.Add;state.page=Screen.Confirm;state.notice=null;Draw("cancel");
         },"plus");
         var manage=ActionButton("manage","Удаление",ToggleManage,"trash");
+        add.Height=manage.Height=36;
+        var tools=AccountTools(add,manage);
         var list=columnCount==1?Columns(-1):Columns(-1,7,-1);
-        int n=state.profiles.slots.Length;
-        for(int i=0;i<n;i++){
-            Slot item=state.profiles.slots[i];
-            int index=i/columnCount;
-            if(i%columnCount==0)list.RowDefinitions.Add(new RowDefinition{Height=new GridLength(Pitch)});
-            var card=Btn("slot:"+item.id,item.email??"Профиль",CardContent(item),()=>Pick(item.id),Pitch-7,17);
+        int pitch=layout.pitch;
+        foreach(var cell in layout.cells){
+            Slot item=cell.slot;
+            if(cell.heading!=null){
+                list.RowDefinitions.Add(new RowDefinition{Height=new GridLength(AccountLayout.Header)});
+                var label=Columns(0,0,-1);
+                Put(label,Txt(cell.heading,13.5,null,600));
+                Put(label,Space(Txt(ProfileCount(cell.size),12,art.tone),9),1);
+                Put(label,Space(new Border{Height=1,Background=art.B(art.edge)},12,0,4),2);
+                Grid.SetColumnSpan(Put(list,Space(label,5,0,0,4),0,list.RowDefinitions.Count-1),list.ColumnDefinitions.Count);
+            }
+            if(cell.column==0)list.RowDefinitions.Add(new RowDefinition{Height=new GridLength(cell.stride)});
+            var card=Btn("slot:"+item.id,item.email??"Профиль",CardContent(item),()=>Pick(item.id),cell.stride-7,17);
+            if(cell.stride==AccountLayout.LineHeight)Grid.SetColumnSpan(card,list.ColumnDefinitions.Count);
             card.VerticalAlignment=VerticalAlignment.Top;cards[item.id]=card;
-            Put(list,card,(i%columnCount)*2,index);
+            card.GotKeyboardFocus+=(o,e)=>focusedSlot=item.id;
+            Put(list,card,cell.column*2,cell.row);
         }
         accountScroll=Scroller();accountScroll.Content=list;accountScroll.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-        accountScroll.Height=Math.Max(109,Math.Min(Math.Min(3,(n+columnCount-1)/columnCount)*Pitch,heightLimit-(compact?225:188)));
-        accountScroll.ScrollChanged+=(o,e)=>{if(o==accountScroll){focusedSlot=Guid.Empty;UpdateRange();}};
+        double limit=heightLimit-(panelWidth>=680?179:compact?244:221);
+        accountScroll.Height=layout.ViewHeight(limit,settings.groupPlans);
+        accountScroll.ScrollChanged+=(o,e)=>{
+            if(o!=accountScroll)return;
+            if(!restoringList && e.VerticalChange!=0 && !cards.Values.Any(c=>c.IsKeyboardFocused))focusedSlot=Guid.Empty;
+            UpdateRange();
+        };
         accountScroll.PreviewMouseWheel+=(o,e)=>{
             if(accountScroll.ScrollableHeight<=0)return;
-            accountScroll.ScrollToVerticalOffset(accountScroll.VerticalOffset-Math.Sign(e.Delta)*Pitch);e.Handled=true;
+            accountScroll.ScrollToVerticalOffset(accountScroll.VerticalOffset-Math.Sign(e.Delta)*pitch);e.Handled=true;
         };
-        var footer=Columns(0,-1,0);
+        var footer=Columns(0,-1,0,0);
+        if(panelWidth>570){
+            var jump=Put(footer,ActionButton("current","Текущий",()=>{
+                AccountLayout.Cell cell;
+                if(layout.positions.TryGetValue(state.identity.active,out cell))
+                    accountScroll.ScrollToVerticalOffset(Math.Max(0,cell.y-(settings.groupPlans?AccountLayout.Header:0)));
+            },null,false,35),2);
+            jump.Margin=new Thickness(0,0,8,0);jump.Padding=new Thickness(10,0,10,0);
+            Hint(jump,"Показать текущий аккаунт");
+        }
         var more=Put(footer,ActionButton("more","Еще",NextProfiles,null,false,35));more.Padding=new Thickness(9,0,9,0);
         listNote=Txt("",12,art.tone,400,true);listNote.TextAlignment=TextAlignment.Left;listNote.MaxHeight=38;
-        var sync=Put(footer,ActionButton("sync","Обновить",()=>Begin(Operation.Refresh),"refresh",false,35),2);
+        var sync=Put(footer,ActionButton("sync","Обновить",()=>Begin(Operation.Refresh),"refresh",false,35),3);
         sync.Padding=new Thickness(12,0,12,0);
         if(compact)foot.Child=Space(Stack(footer,Space(listNote,2,5,0,0)),0,5);
         else {Put(footer,Space(listNote,9,0,5),1);foot.Child=Space(footer,0,6);}
-        var support=Support();support.Height=double.NaN;
-        var details=(TextBlock)support.Content;details.TextWrapping=TextWrapping.Wrap;details.TextAlignment=TextAlignment.Center;
+        var support=Support("Снова ошибка");
+        pollNote=Para("",12.5,art.tone);
         var content=foot.Child;foot.Child=null;
-        foot.Child=Stack(content, support);
+        foot.Child=Stack(content,Space(pollNote,0,11,0,2),Space(support,0,2));
         UpdateActions();
-        return Stack(Space(Pair(add,manage),0,0,0,12),accountScroll);
+        return Stack(Space(tools,0,0,0,10),accountScroll);
     }
-    void RefreshCards(Profiles next){
-        if(!state.profiles.slots.Select(s=>s.id).SequenceEqual(next.slots.Select(s=>s.id))){
+    void RefreshCards(Profiles next,bool force=false){
+        var updated=LayoutFor(next);
+        if(pickerOrigin=="sort" && (sortLayoutPending || !layout.Matches(updated))){
+            // Keep the overlay and its focus. The next draw uses the latest profiles.
+            state.profiles=next;sortLayoutPending=true;return;
+        }
+        if(!layout.Matches(updated)){
             RememberList();
-            if(anchor!=Guid.Empty && !next.slots.Any(s=>s.id==anchor)){
-                int old=Array.FindIndex(state.profiles.slots,x=>x.id==anchor);
-                anchor=next.slots.Length>0?next.slots[Math.Max(0,Math.Min(old,next.slots.Length-1))].id:Guid.Empty;
+            if(anchor!=Guid.Empty && !updated.positions.ContainsKey(anchor)){
+                int old=layout.cells.FindIndex(x=>x.slot.id==anchor);
+                anchor=updated.cells.Count>0?updated.cells[Math.Max(0,Math.Min(old,updated.cells.Count-1))].slot.id:Guid.Empty;
             }
             accountScroll=null;state.profiles=next;Draw();return;
         }
+        layout=updated;
+        long minute=DateTime.UtcNow.Ticks/TimeSpan.TicksPerMinute;
         var previous=state.profiles;state.profiles=next;
         foreach(var slot in next.slots){
             var old=previous.slots.First(x=>x.id==slot.id);
-            if(slot.workspace!=old.workspace || slot.removable!=old.removable || slot.invalid!=old.invalid || slot.conflict!=old.conflict || slot.plan!=old.plan || slot.email!=old.email || slot.five!=old.five || slot.week!=old.week || slot.subscription!=old.subscription ||
+            if(slot.month!=old.month || slot.monthReset!=old.monthReset || slot.monthDays!=old.monthDays || slot.waiting!=old.waiting || slot.pollFailed!=old.pollFailed || slot.pollProblem!=old.pollProblem || slot.workspace!=old.workspace || slot.removable!=old.removable || slot.invalid!=old.invalid || slot.conflict!=old.conflict || slot.plan!=old.plan || slot.email!=old.email || slot.five!=old.five || slot.week!=old.week || slot.subscription!=old.subscription ||
                slot.fiveReset!=old.fiveReset || slot.weekReset!=old.weekReset || slot.credits!=old.credits ||
-               DateTime.Today!=listDate)
+               force || minute!=listMinute)
                 cards[slot.id].Content=CardContent(slot);
         }
-        listDate=DateTime.Today;
+        listMinute=minute;
         UpdateActions();
     }
     FrameworkElement Dialog(){
@@ -231,8 +357,13 @@ partial class Pulse {
                 body.Children.Add(Space(Glass(Stack(Para(state.identity.active==state.source?"Текущий аккаунт не изменился":"Текущий аккаунт",12,art.tone),
                     Para(state.Current.email,15,null,600)),16,11),0,14));
         }else if(add){
-            body.Children.Add(Para(demo && !snapshotMode?"Добавится демопрофиль\nБраузер не откроется":
-                "Для другого профиля браузера скопируй ссылку и открой ее на этом ПК\nНикому ее не отправляй",14,art.tone));
+            body.Children.Add(Para("Выходить из Codex не нужно",15,null,600));
+            var guide=Stack(Txt("1   Войди в нужный аккаунт в браузере",13,art.tone,500,true),
+                Space(Txt("2   Дождись отметки «Профиль сохранен»",13,art.tone,500,true),0,7),
+                Space(Txt("3   Для смены выбери профиль в списке",13,art.tone,500,true),0,7));
+            body.Children.Add(Space(Glass(guide,14,12),0,13,0,10));
+            body.Children.Add(Para(demo && !snapshotMode?"В демо браузер не откроется":
+                "Открывай ссылку только на этом ПК\nНикому ее не отправляй",12.5,art.tone));
         }else{
             bool sameAddress=!remove && old!=null && state.target!=null &&
                 String.Equals(old.email,state.target.email,StringComparison.OrdinalIgnoreCase);
@@ -249,7 +380,7 @@ partial class Pulse {
                 body.Children.Add(Space(Center(down),0,5,0,5));
             }
             if(!sameAddress)body.Children.Add(Para(address,16,null,600));
-            string message=remove?(demo?"Профиль исчезнет из демосписка":"Сохраненный вход удалится с этого компьютера"+
+            string message=remove?(demo?"Профиль исчезнет из списка демо":"Сохраненный вход удалится с этого компьютера"+
                 (DeskPaths.Legacy?"\nПрофиль общий со Switcher":"")):demo && !snapshotMode?"В демо твой вход в Codex останется прежним":"Сначала сохрани работу\nCodex перезапустится и прервет задачи";
             body.Children.Add(Space(Para(message,14,art.tone),4,12,4,0));
         }
@@ -268,7 +399,7 @@ partial class Pulse {
                         var live=fresh.slots.SingleOrDefault(x=>x.active);
                         if(current==null || live==null || live.id!=current.id || live.workspace!=current.workspace ||
                            Profiles.Stamp()!=lastStamp){
-                            History(false);Stage("Профили изменились. Проверь вход");return;
+                            History(false);Stage("Профили изменились — проверь вход");return;
                         }
                         state.profiles=fresh;
                         state.data.UseActiveQuota(fresh,DateTime.UtcNow);
@@ -276,7 +407,7 @@ partial class Pulse {
                     var suggestion=QuotaAdvice.Find(state,settings,DateTime.UtcNow,true);
                     if(suggestion==null || suggestion.profile.id!=state.target.id || suggestion.reset!=state.suggestedReset ||
                        suggestion.profile.workspace!=state.target.workspace || suggestion.profile.email!=state.target.email){
-                        History(false);Stage("Подсказка устарела. Обнови лимиты");return;
+                        History(false);Stage("Подсказка устарела — обнови лимиты");return;
                     }
                 }
                 Begin(state.pending);

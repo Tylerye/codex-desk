@@ -5,6 +5,15 @@ using System.Linq;
 
 namespace HarnessPanel {
 internal static class DeskPaths {
+    // Older Desk versions interpret every remainingPercent as a weekly balance.
+    internal const string UsageFile="usage-cache-v2.json";
+    internal static bool UseMonth(string plan,bool hasWeek,bool hasMonth){
+        return plan=="Free" || (plan!="Pro" && !hasWeek && hasMonth);
+    }
+    internal static bool HasPeriod(string plan,bool five,bool week,bool month){
+        if(UseMonth(plan,week,month))return month;
+        return week || (plan!="Pro" && five);
+    }
     // Shared by the WPF client and its out-of-process bridge.
     internal static readonly string AppRoot=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
 #if DESK_ENGINE

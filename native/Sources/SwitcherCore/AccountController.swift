@@ -54,8 +54,8 @@ open class AccountController {
         guard let activeAccountID else { return nil }
         guard let usage = usageStates[activeAccountID]?.displayedUsage else { return nil }
         return settings.statusBarUsageWindow == .fiveHour
-            ? (usage.fiveHourRemainingPercent ?? usage.remainingPercent)
-            : usage.remainingPercent
+            ? (usage.fiveHourRemainingPercent ?? usage.remainingPercent ?? usage.monthRemainingPercent)
+            : (usage.remainingPercent ?? usage.monthRemainingPercent ?? usage.fiveHourRemainingPercent)
     }
 
     public func start() async {
@@ -66,12 +66,13 @@ open class AccountController {
         do {
             settings = try await store.loadSettings()
             apply(try await store.loadRegistry())
+            do { try await store.recoverAdditions() } catch { pendingCleanup = true }
             try await syncActiveIdentity()
             await refreshSubscriptionSnapshots()
             do {
                 apply(try await store.loadUsageCache())
             } catch {
-                showError(error)
+                usageStates = [:]
             }
             if settings.autoResetEnabled {
                 try await beginAutoReset(event: "resumed")
@@ -81,6 +82,8 @@ open class AccountController {
         }
     }
 
+    public private(set) var pendingCleanup = false { didSet { onChange?() } }
+    public private(set) var polling = false { didSet { onChange?() } }
     public private(set) var pollID = UUID() { didSet { onChange?() } }
 
     public func refreshWeeklyUsage() {
@@ -88,11 +91,13 @@ open class AccountController {
             scheduleNextWeeklyUsageRefresh()
         }
         guard !isMutating, usageRefreshTask == nil else { return }
+        polling = true
         pollID = UUID()
         usageRefreshTask = Task { [weak self] in
             guard let self else { return }
             await self.performWeeklyUsageRefresh()
             self.usageRefreshTask = nil
+            self.polling = false
             self.scheduleResetExpiryCheck()
         }
     }
@@ -122,6 +127,7 @@ open class AccountController {
 
     public func stopBackgroundUsageRefresh() {
         isBackgroundUsageRefreshEnabled = false
+        usageRefreshTask?.cancel()
         nextUsageRefreshTask?.cancel()
         nextUsageRefreshTask = nil
         resetExpiryTask?.cancel()
@@ -157,7 +163,9 @@ open class AccountController {
         guard !Task.isCancelled else { return }
         await refreshSubscriptionSnapshots()
         await withTaskGroup(of: UsageRefreshResult.self) { group in
-            for account in accounts {
+            let ordered = accounts.filter { $0.id == activeAccountID } + accounts.filter { $0.id != activeAccountID }
+            var queue = ordered.makeIterator()
+            func enqueue(_ account: AccountProfile, into group: inout TaskGroup<UsageRefreshResult>) {
                 group.addTask { [store, codex] in
                     do {
                         let home = await store.profileHome(id: account.id)
@@ -171,8 +179,12 @@ open class AccountController {
                     }
                 }
             }
-            for await result in group {
-                guard !Task.isCancelled else { continue }
+            for _ in 0..<4 {
+                if let next = queue.next() { enqueue(next, into: &group) }
+            }
+            while let result = await group.next() {
+                guard !Task.isCancelled else { group.cancelAll(); break }
+                if let next = queue.next() { enqueue(next, into: &group) }
                 switch result {
                 case let .success(id, usage):
                     guard let account = accounts.first(where: { $0.id == id }) else { continue }
@@ -180,8 +192,7 @@ open class AccountController {
                         try await store.cacheWeeklyUsage(usage, profileID: id, pollID: pollID)
                         usageStates[id] = .loaded(usage)
                     } catch {
-                        usageStates[id] = .unavailable(error.localizedDescription)
-                        showError(error)
+                        usageStates[id] = .unavailable("Quota cache unavailable.")
                         continue
                     }
                     await observeResetExpiry(profile: account, usage: usage)
@@ -255,8 +266,11 @@ open class AccountController {
     private func performAddAccount() async {
         await cancelUsageRefresh()
         let id = UUID()
+        var began = false
         do {
-            let home = try await store.createProfileDirectory(id: id)
+            try Task.checkCancellation()
+            let home = try await store.beginAddition(id: id)
+            began = true
             try Task.checkCancellation()
             let identity = try await codex.login(profileHome: home)
             try Task.checkCancellation()
@@ -269,13 +283,16 @@ open class AccountController {
                 lastUsedAt: nil
             )
             try await store.addProfile(profile)
+            began = false
+            do { try await store.closeAddition(id: id) } catch { pendingCleanup = true }
             apply(try await store.loadRegistry())
             await refreshSubscriptionSnapshots()
         } catch {
             let loginError = error
             do {
-                try await store.discardUnregisteredProfile(id: id)
+                if began { try await store.closeAddition(id: id) }
             } catch {
+                pendingCleanup = true
                 showError(NSError(domain: "CodexAccountSwitcher.Login", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: "\(loginError.localizedDescription) Removing the incomplete profile also failed: \(error.localizedDescription)",
                 ]))
@@ -309,6 +326,7 @@ open class AccountController {
             apply(try await store.loadRegistry())
             usageStates[id] = nil
         } catch {
+            if let current = try? await store.loadRegistry() { apply(current) }
             showError(error)
         }
     }

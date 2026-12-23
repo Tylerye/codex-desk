@@ -6,6 +6,10 @@ import Darwin
 import SwitcherPlatform
 #endif
 
+private struct CacheUnavailable: LocalizedError {
+    var errorDescription: String? { "Quota cache unavailable." }
+}
+
 public protocol AccountStoring: Sendable {
     func loadRegistry() async throws -> AccountRegistry
     func profile(id: UUID) async throws -> AccountProfile
@@ -62,6 +66,12 @@ public actor AccountStore: AccountStoring {
     private var initialImportAllowed: Bool
     private let importProof: String?
     private var usageCache: UsageCache?
+    private var cacheVersion: Data?
+    private var needsCacheRewrite = false
+    private var damagedCache = false
+    private var expectedLive: Data?
+    private var installedLive: Data?
+    private var rollbackSaved: Data?
 
     public init(
         baseURL: URL? = nil,
@@ -102,7 +112,7 @@ public actor AccountStore: AccountStoring {
 
     private var accountsURL: URL { baseURL.appending(path: "accounts.json") }
     private var settingsURL: URL { baseURL.appending(path: "settings.json") }
-    private var usageCacheURL: URL { baseURL.appending(path: "usage-cache.json") }
+    private var usageCacheURL: URL { baseURL.appending(path: "usage-cache-v2.json") }
     private var profilesURL: URL { baseURL.appending(path: "accounts", directoryHint: .isDirectory) }
     public nonisolated var resetExpiryLogURL: URL { baseURL.appending(path: "reset-expiry-experiment.jsonl") }
 
@@ -151,6 +161,19 @@ public actor AccountStore: AccountStoring {
         let bytes = try readChecked(accountsURL)
         var loaded = try Self.decoder.decode(AccountRegistry.self, from: bytes)
         registryBytes = bytes
+        for row in loaded.accounts {
+            let staged = pendingDirectory(row.id)
+            if fileManager.fileExists(atPath: staged.path) {
+                try withRegistryLock {
+                    try verifyRegistry()
+                    let proof = try readChecked(removalReceipt(row.id))
+                    let bytes = try existingBytes(staged.appending(path: "auth.json"))
+                    try verifyProof(String(data: proof, encoding: .utf8), id: row.id, data: bytes)
+                    try moveDirectory(staged, profileHome(id: row.id))
+                    try? fileManager.removeItem(at: removalReceipt(row.id))
+                }
+            }
+        }
         if loaded.accounts.contains(where: { $0.accountID == nil }) {
             try withRegistryLock {
                 try verifyRegistry()
@@ -199,11 +222,67 @@ public actor AccountStore: AccountStoring {
     public func loadUsageCache() throws -> UsageCache {
         try prepareDirectories()
         if let usageCache { return usageCache }
-        guard fileManager.fileExists(atPath: usageCacheURL.path) else {
+        cacheVersion = try existingBytes(usageCacheURL)
+        damagedCache = false
+        needsCacheRewrite = false
+        guard let bytes = cacheVersion else {
             usageCache = .empty
             return .empty
         }
-        let loaded = try Self.decoder.decode(UsageCache.self, from: readChecked(usageCacheURL))
+        guard bytes.count <= 524288 else { throw AccountStoreError.activeCredentialMismatch }
+        // Keep unfamiliar schemas intact. Back up damaged data before replacing it.
+        guard let object = try? JSONSerialization.jsonObject(with: bytes, options: [.fragmentsAllowed]) else {
+            damagedCache = true
+            usageCache = .empty
+            return .empty
+        }
+        guard let dictionary = object as? [String: Any], Set(dictionary.keys) == ["entries"] else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        guard let rows = dictionary["entries"] as? [Any] else { throw CacheUnavailable() }
+        var loaded = UsageCache.empty
+        var seen = Set<UUID>()
+        var duplicates = Set<UUID>()
+        let decoder = Self.decoder
+        for row in rows {
+            guard let fields = row as? [String: Any] else { damagedCache = true; continue }
+            // Never discard fields introduced by a newer writer during a repair.
+            guard Set(fields.keys).isSubset(of: ["profileID", "usage", "fetchedAt", "pollID"]) else {
+                throw CacheUnavailable()
+            }
+            if let usage = fields["usage"] as? [String: Any] {
+                guard Set(usage.keys).isSubset(of: ["remainingPercent", "resetsAt", "monthDays", "monthRemainingPercent", "monthResetsAt", "fiveHourRemainingPercent",
+                    "fiveHourResetsAt", "resetCreditsRemaining", "resetCredits"]) else { throw CacheUnavailable() }
+                if let credits = usage["resetCredits"] as? [Any] {
+                    for case let credit as [String: Any] in credits {
+                        guard Set(credit.keys).isSubset(of: ["id", "status", "resetType", "expiresAt"]) else {
+                            throw CacheUnavailable()
+                        }
+                    }
+                }
+            }
+            // Even a malformed duplicate makes its sibling ambiguous.
+            if let raw = fields["profileID"] as? String, let id = UUID(uuidString: raw), !seen.insert(id).inserted {
+                duplicates.insert(id)
+            }
+            let data = try JSONSerialization.data(withJSONObject: fields)
+            guard let entry = try? decoder.decode(UsageCacheEntry.self, from: data),
+                  (28...31).contains(entry.usage.monthDays ?? 30),
+                  entry.usage.remainingPercent != nil || entry.usage.monthRemainingPercent != nil || entry.usage.fiveHourRemainingPercent != nil,
+                  (entry.usage.remainingPercent == nil) == (entry.usage.resetsAt == nil),
+                  (entry.usage.fiveHourRemainingPercent == nil) == (entry.usage.fiveHourResetsAt == nil),
+                  (entry.usage.monthDays == nil) == (entry.usage.monthRemainingPercent == nil),
+                  (entry.usage.monthDays == nil) == (entry.usage.monthResetsAt == nil),
+                  (0...100).contains(entry.usage.monthRemainingPercent ?? 0),
+                  (0...100).contains(entry.usage.remainingPercent ?? 0),
+                  (0...100).contains(entry.usage.fiveHourRemainingPercent ?? 0) else {
+                damagedCache = true
+                continue
+            }
+            loaded.entries.append(entry)
+        }
+        needsCacheRewrite = !duplicates.isEmpty
+        loaded.entries.removeAll { duplicates.contains($0.profileID) }
         usageCache = loaded
         return loaded
     }
@@ -214,11 +293,8 @@ public actor AccountStore: AccountStoring {
         try validateSavedProfile(expected)
         var cache = try loadUsageCache()
         let entry = UsageCacheEntry(profileID: profileID, usage: usage, fetchedAt: fetchedAt, pollID: pollID)
-        if let index = cache.entries.firstIndex(where: { $0.profileID == profileID }) {
-            cache.entries[index] = entry
-        } else {
-            cache.entries.append(entry)
-        }
+        cache.entries.removeAll { $0.profileID == profileID }
+        cache.entries.append(entry)
         try saveUsageCache(cache)
     }
 
@@ -258,10 +334,162 @@ public actor AccountStore: AccountStoring {
         fileManager.fileExists(atPath: activeHomeURL.appending(path: "auth.json").path)
     }
 
+    // A pair of matching receipts distinguishes our unfinished operation from an
+    // arbitrary directory in a shared store. An OS lease protects a concurrent login.
+    private func pendingAdd(_ id: UUID) -> URL {
+        baseURL.appending(path: ".desk-add-" + id.uuidString + ".pending")
+    }
+
+    private func ownerMark(_ id: UUID) -> URL {
+        profileHome(id: id).appending(path: ".desk-owner")
+    }
+
+    #if os(Windows)
+    private var addLocks: [UUID: UnsafeMutableRawPointer] = [:]
+    #endif
+
+    private func lockAddition(_ id: UUID) throws {
+        #if os(Windows)
+        let path = baseURL.appending(path: ".desk-add-" + id.uuidString + ".lock")
+        guard addLocks[id] == nil, let handle = switcher_lock(path.path) else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        addLocks[id] = handle
+        #endif
+    }
+
+    private func unlockAddition(_ id: UUID) {
+        #if os(Windows)
+        if let handle = addLocks.removeValue(forKey: id) { switcher_unlock(handle) }
+        #endif
+    }
+
+    public func beginAddition(id: UUID) throws -> URL {
+        try withRegistryLock {
+            try verifyRegistry()
+            try lockAddition(id)
+            do {
+                let home = try createProfileDirectory(id: id)
+                let receipt = Data((id.uuidString + ":" + UUID().uuidString).utf8)
+                try checkedWrite(receipt, to: ownerMark(id), replacing: nil)
+                try checkedWrite(receipt, to: pendingAdd(id), replacing: nil)
+                return home
+            } catch {
+                unlockAddition(id)
+                throw error
+            }
+        }
+    }
+
+    private func finishAddition(_ id: UUID) throws {
+        try verifyRegistry()
+        let registry = try loadRegistry()
+        let registered = registry.accounts.contains { $0.id == id }
+        let folder = profileHome(id: id)
+        let ticket = pendingAdd(id)
+        guard let receipt = try existingBytes(ticket),
+              let value = String(data: receipt, encoding: .utf8),
+              value.hasPrefix(id.uuidString + ":"), value.count == 73,
+              UUID(uuidString: String(value.suffix(36))) != nil else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        try checkPath(folder)
+        #if os(Windows)
+        let presence = switcher_file_status(folder.path)
+        guard presence == 0 || presence == 2 else { throw windowsError(presence) }
+        let exists = presence == 0
+        #else
+        let exists = fileManager.fileExists(atPath: folder.path)
+        #endif
+        if exists {
+            let owner = try existingBytes(ownerMark(id))
+            if registered {
+                // Idempotent even if a previous run removed the marker before exiting.
+                if owner == receipt { try fileManager.removeItem(at: ownerMark(id)) }
+            } else if owner == nil {
+                // Older builds or a crash can leave a ticket and an empty directory.
+                // Never traverse this unmarked directory. The OS rejects a nonempty root.
+                try verifyRegistry()
+                guard try existingBytes(ticket) == receipt else {
+                    throw AccountStoreError.activeCredentialMismatch
+                }
+                try removeEmptyDirectory(folder)
+            } else {
+                guard owner == receipt else { throw AccountStoreError.activeCredentialMismatch }
+                #if os(Windows)
+                // The CLI can leave deep caches and read-only files even on cancel.
+                // Preflight the complete tree before touching it, keeping the receipt for retries.
+                let probe = switcher_pending_children(folder.path, 0)
+                guard probe == 0 else { throw windowsError(probe) }
+                try verifyRegistry()
+                guard try existingBytes(ownerMark(id)) == receipt, try existingBytes(ticket) == receipt else {
+                    throw AccountStoreError.activeCredentialMismatch
+                }
+                let status = switcher_pending_children(folder.path, 1)
+                guard status == 0 else { throw windowsError(status) }
+                #else
+                try checkRemovalTree(folder)
+                try verifyRegistry()
+                let auth = folder.appending(path: "auth.json")
+                if try existingBytes(auth) != nil { try fileManager.removeItem(at: auth) }
+                // Keep ownership evidence until the last potentially blocked child is gone.
+                for child in try fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey]) {
+                    if child.lastPathComponent == ".desk-owner" { continue }
+                    try checkPath(child)
+                    if try child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                        try removeProfileDirectory(child)
+                    } else {
+                        try fileManager.removeItem(at: child)
+                    }
+                }
+                #endif
+                try fileManager.removeItem(at: ownerMark(id))
+                try removeEmptyDirectory(folder)
+            }
+        }
+        try fileManager.removeItem(at: ticket)
+    }
+
+    private func removeEmptyDirectory(_ folder: URL) throws {
+        #if os(Windows)
+        let code = switcher_remove_empty(folder.path)
+        guard code == 0 else { throw windowsError(code) }
+        #else
+        guard try fileManager.contentsOfDirectory(atPath: folder.path).isEmpty else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        try fileManager.removeItem(at: folder)
+        #endif
+    }
+
+    public func closeAddition(id: UUID) throws {
+        defer { unlockAddition(id) }
+        try withRegistryLock { try finishAddition(id) }
+    }
+
+    public func recoverAdditions() throws {
+        let prefix = ".desk-add-", suffix = ".pending"
+        let names = try fileManager.contentsOfDirectory(atPath: baseURL.path)
+        var failed = false
+        for name in names where name.hasPrefix(prefix) && name.hasSuffix(suffix) {
+            guard let id = UUID(uuidString: String(name.dropFirst(prefix.count).dropLast(suffix.count))),
+                  name == prefix + id.uuidString + suffix else { continue }
+            do {
+                try withRegistryLock {
+                    try lockAddition(id)
+                    defer { unlockAddition(id) }
+                    try finishAddition(id)
+                }
+            } catch { failed = true }
+        }
+        if failed { throw AccountStoreError.activeCredentialMismatch }
+    }
+
     public func createProfileDirectory(id: UUID) throws -> URL {
         try prepareDirectories()
         let directory = profileHome(id: id)
         try checkPath(directory)
+        guard !fileManager.fileExists(atPath: directory.path) else { throw AccountStoreError.duplicateAccount }
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
         try restrictPermissions(directory, directory: true)
         return directory
@@ -281,6 +509,7 @@ public actor AccountStore: AccountStoring {
         let home = try createProfileDirectory(id: profile.id)
         do {
             try secureAtomicWrite(credential, to: home.appending(path: "auth.json"))
+            try agree(profile.id, credential)
             current.accounts.append(profile)
             current.activeAccountID = profile.id
             try saveRegistry(current)
@@ -312,15 +541,50 @@ public actor AccountStore: AccountStoring {
         if fileManager.fileExists(atPath: directory.path) { try removeProfileDirectory(directory) }
     }
 
+    // Only a fingerprint of the last common version is persisted. A quota read may
+    // rotate the saved credential without touching the Desktop copy, even on failure.
+    private func digest(_ bytes: Data) throws -> String {
+        #if os(Windows)
+        var output = [UInt8](repeating: 0, count: 32)
+        guard bytes.withUnsafeBytes({ switcher_digest($0.baseAddress, $0.count, &output) }) == 1
+            else { throw AccountStoreError.activeCredentialMismatch }
+        return output.map { String(format: "%02X", $0) }.joined()
+        #else
+        throw AccountStoreError.activeCredentialMismatch
+        #endif
+    }
+
+    private func agree(_ id: UUID, _ bytes: Data) throws {
+        let path = profileHome(id: id).appending(path: ".desk-common")
+        let mark = Data(try digest(bytes).utf8)
+        let old = try existingBytes(path)
+        if old != mark { try checkedWrite(mark, to: path, replacing: old) }
+    }
+
+    // Returns the saved version to protect through rollback. Dates and file order
+    // cannot decide which writer owns a change. Conflicts require a new confirmation.
+    private func reconcile(_ id: UUID, live: Data, saved: Data?, approved: Bool) throws -> Data {
+        let home = profileHome(id: id)
+        let path = home.appending(path: "auth.json")
+        guard try existingBytes(activeHomeURL.appending(path: "auth.json")) == live,
+              try existingBytes(path) == saved else { throw AccountStoreError.activeCredentialMismatch }
+        if live != saved {
+            if !approved {
+                guard let saved, let mark = try existingBytes(home.appending(path: ".desk-common")) else {
+                    throw AccountStoreError.activeCredentialMismatch
+                }
+                if mark == Data(try digest(live).utf8) { return saved }
+                guard mark == Data(try digest(saved).utf8) else { throw AccountStoreError.activeCredentialMismatch }
+            }
+            try checkedWrite(live, to: path, replacing: saved)
+        }
+        try agree(id, live)
+        return live
+    }
+
     // The confirmation binds the exact registry (including the workspace), row and file.
     private func verifyProof(_ proof: String?, id: UUID, data: Data?) throws {
         #if os(Windows)
-        func digest(_ bytes: Data) throws -> String {
-            var output = [UInt8](repeating: 0, count: 32)
-            guard bytes.withUnsafeBytes({ switcher_digest($0.baseAddress, $0.count, &output) }) == 1
-                else { throw AccountStoreError.activeCredentialMismatch }
-            return output.map { String(format: "%02X", $0) }.joined()
-        }
         guard let registryBytes, let proof else { throw AccountStoreError.activeCredentialMismatch }
         let file = try data.map(digest) ?? "-"
         let expected = try digest(registryBytes) + ":" + id.uuidString + ":" + file
@@ -350,9 +614,8 @@ public actor AccountStore: AccountStoring {
                 if let previous, let saved = try? CredentialIdentity.decode(previous) {
                     guard saved.matches(profile) else { throw AccountStoreError.activeCredentialMismatch }
                 } else if !confirmed || !placeholder(previous) { throw AccountStoreError.targetCredentialMissing }
-                guard try existingBytes(destination) == previous else { throw AccountStoreError.activeCredentialMismatch }
-                try secureAtomicWrite(bytes, to: destination)
             }
+            _ = try reconcile(profile.id, live: bytes, saved: previous, approved: confirmed && importProof != nil)
             if current.activeAccountID != profile.id { try commitActiveAccountID(profile.id) }
         } else {
             guard importProof == nil || !confirmed else { throw AccountStoreError.activeCredentialMismatch }
@@ -404,33 +667,89 @@ public actor AccountStore: AccountStoring {
             guard !damaged, identity.matches(target) else { throw AccountStoreError.activeCredentialMismatch }
         } else if !damaged || !placeholder(before) { throw AccountStoreError.targetCredentialMissing }
         usageCache = nil
-        var cache = try loadUsageCache()
+        var cache: UsageCache
+        do { cache = try loadUsageCache() } catch { throw CacheUnavailable() }
         let previousCache = cache
+        let previousVersion = cacheVersion
         cache.entries.removeAll(where: { $0.profileID == id })
-        let original = current
-        current.accounts.removeAll(where: { $0.id == id })
-        try saveRegistry(current)
+        let folder = profileHome(id: id)
+        let staged = pendingDirectory(id)
+        let receipt = removalReceipt(id)
+        try checkRemovalTree(folder)
+        try checkPath(staged)
+        guard !fileManager.fileExists(atPath: staged.path), let proof else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        // The registry is the commit point. Until then every file can be restored by one rename.
+        let receiptBytes = Data(proof.utf8)
+        if let abandoned = try existingBytes(receipt) {
+            guard abandoned == receiptBytes else { throw AccountStoreError.activeCredentialMismatch }
+        } else {
+            try checkedWrite(receiptBytes, to: receipt, replacing: nil)
+        }
+        do {
+            try moveDirectory(folder, staged)
+        } catch {
+            try? fileManager.removeItem(at: receipt)
+            throw error
+        }
         var replacedCache = false
         do {
-            if previousCache.entries.count != cache.entries.count {
-                try saveUsageCache(cache)
+            if damagedCache || needsCacheRewrite || previousCache.entries.count != cache.entries.count {
+                do { try saveUsageCache(cache) } catch { throw CacheUnavailable() }
                 replacedCache = true
             }
-            try verifyRegistry()
-            guard try existingBytes(url) == before else { throw AccountStoreError.activeCredentialMismatch }
-            try removeProfileDirectory(profileHome(id: id))
-        } catch {
-            let removalError = error
-            do {
-                try saveRegistry(original)
-                if replacedCache { try saveUsageCache(previousCache) }
-            } catch {
-                throw NSError(domain: "CodexAccountSwitcher.AccountStore", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "\(removalError.localizedDescription) Restoring the account list also failed: \(error.localizedDescription)",
-                ])
+            try checkRemovalTree(staged)
+            guard try existingBytes(staged.appending(path: "auth.json")) == before else {
+                throw AccountStoreError.activeCredentialMismatch
             }
-            throw removalError
+            current.accounts.removeAll(where: { $0.id == id })
+            try saveRegistry(current)
+        } catch {
+            try moveDirectory(staged, folder)
+            try? fileManager.removeItem(at: receipt)
+            if replacedCache, let previousVersion {
+                try checkedWrite(previousVersion, to: usageCacheURL, replacing: cacheVersion)
+                usageCache = nil
+            }
+            throw error
         }
+        // A sharing violation after commit must never resurrect a partially erased profile.
+        try removeProfileDirectory(staged)
+        try fileManager.removeItem(at: receipt)
+    }
+
+    private func pendingDirectory(_ id: UUID) -> URL {
+        profilesURL.appending(path: ".desk-remove-" + id.uuidString, directoryHint: .isDirectory)
+    }
+
+    private func removalReceipt(_ id: UUID) -> URL {
+        profilesURL.appending(path: ".desk-remove-" + id.uuidString + ".proof")
+    }
+
+    private func moveDirectory(_ source: URL, _ target: URL) throws {
+        #if os(Windows)
+        let status = switcher_move(source.path, target.path)
+        guard status == 0 else { throw windowsError(status) }
+        #else
+        try fileManager.moveItem(at: source, to: target)
+        #endif
+    }
+
+    private func checkRemovalTree(_ directory: URL) throws {
+        #if os(Windows)
+        let status = switcher_probe_delete(directory.path)
+        guard status == 0 else { throw windowsError(status) }
+        for child in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) {
+            try checkPath(child)
+            if try child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                try checkRemovalTree(child)
+            } else {
+                let code = switcher_probe_delete(child.path)
+                guard code == 0 else { throw windowsError(code) }
+            }
+        }
+        #endif
     }
 
     public func savedVersion(id: UUID) throws -> Data {
@@ -442,6 +761,8 @@ public actor AccountStore: AccountStoring {
     }
 
     public func saveCurrentCredential(expected: Data) throws {
+        expectedLive = nil
+        installedLive = nil
         try withRegistryLock { try saveLocked(expected: expected) }
     }
 
@@ -463,20 +784,29 @@ public actor AccountStore: AccountStoring {
         guard try savedVersion(id: activeID) == expected, try readChecked(source) == bytes else {
             throw AccountStoreError.activeCredentialMismatch
         }
-        if bytes != expected { try secureAtomicWrite(bytes, to: profileHome(id: activeID).appending(path: "auth.json")) }
+        rollbackSaved = try reconcile(activeID, live: bytes, saved: expected, approved: false)
+        expectedLive = bytes
     }
 
     public func activateTargetCredential(id: UUID) throws {
-        try installCredential(id: id)
+        try withRegistryLock {
+            installedLive = try installCredential(id: id, replacing: expectedLive, restoring: false)
+        }
     }
 
     public func clearActiveCredential() throws {
-        try checkPath(activeHomeURL.appending(path: "auth.json"))
-        try fileManager.removeItem(at: activeHomeURL.appending(path: "auth.json"))
+        try withRegistryLock {
+            let url = activeHomeURL.appending(path: "auth.json")
+            guard let installedLive, try existingBytes(url) == installedLive else { throw AccountStoreError.activeCredentialMismatch }
+            try fileManager.removeItem(at: url)
+        }
     }
 
     public func restoreActiveCredential(id: UUID) throws {
-        try installCredential(id: id)
+        guard let installedLive else { throw AccountStoreError.activeCredentialMismatch }
+        try withRegistryLock {
+            _ = try installCredential(id: id, replacing: installedLive, restoring: true)
+        }
     }
 
     public func validateSavedProfile(_ expected: AccountProfile) throws {
@@ -485,7 +815,7 @@ public actor AccountStore: AccountStoring {
               expected.email == nil || identity.email != nil else { throw AccountStoreError.activeCredentialMismatch }
     }
 
-    private func installCredential(id: UUID) throws {
+    private func installCredential(id: UUID, replacing previous: Data?, restoring: Bool) throws -> Data {
         let expected = try profile(id: id)
         let source = profileHome(id: id).appending(path: "auth.json")
         guard fileManager.fileExists(atPath: source.path) else {
@@ -498,7 +828,16 @@ public actor AccountStore: AccountStoring {
         let bytes = try readChecked(source)
         guard let identity = try CredentialIdentity.decode(bytes), identity.matches(expected),
               expected.email == nil || identity.email != nil else { throw AccountStoreError.activeCredentialMismatch }
-        try secureAtomicWrite(bytes, to: destination)
+        if !restoring { try verifyRegistry() }
+        guard (!restoring || bytes == rollbackSaved), try existingBytes(destination) == previous else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        let replacement = restoring ? expectedLive : bytes
+        guard let replacement else { throw AccountStoreError.activeCredentialMismatch }
+        if !restoring { try agree(id, bytes) }
+        guard try readChecked(source) == bytes else { throw AccountStoreError.activeCredentialMismatch }
+        try checkedWrite(replacement, to: destination, replacing: previous)
+        return replacement
     }
 
     public func commitActiveAccountID(_ id: UUID) throws {
@@ -506,24 +845,49 @@ public actor AccountStore: AccountStoring {
         guard let index = current.accounts.firstIndex(where: { $0.id == id }) else {
             throw AccountStoreError.profileNotFound
         }
+        if let installedLive {
+            guard try existingBytes(activeHomeURL.appending(path: "auth.json")) == installedLive else {
+                throw AccountStoreError.activeCredentialMismatch
+            }
+        }
         current.activeAccountID = id
         current.accounts[index].lastUsedAt = Date()
         try saveRegistry(current)
+        installedLive = nil
+        rollbackSaved = nil
+        expectedLive = nil
     }
 
     private func saveRegistry(_ value: AccountRegistry) throws {
         try withRegistryLock {
             let bytes = try Self.encoder.encode(value)
             try verifyRegistry()
-            try secureAtomicWrite(bytes, to: accountsURL)
+            try checkedWrite(bytes, to: accountsURL, replacing: registryBytes)
             registryBytes = bytes
             registry = value
         }
     }
 
     private func saveUsageCache(_ value: UsageCache) throws {
-        try writeJSON(value, to: usageCacheURL)
-        usageCache = value
+        try withRegistryLock {
+            try verifyRegistry()
+            let bytes = try Self.encoder.encode(value)
+            guard bytes.count <= 524288, try existingBytes(usageCacheURL) == cacheVersion else {
+                throw AccountStoreError.activeCredentialMismatch
+            }
+            if damagedCache, let original = cacheVersion {
+                let copy = baseURL.appending(path: "usage-cache.invalid-" + UUID().uuidString + ".bak")
+                try secureAtomicWrite(original, to: copy)
+                guard try readChecked(copy) == original, try existingBytes(usageCacheURL) == original else {
+                    throw AccountStoreError.activeCredentialMismatch
+                }
+            }
+            try checkedWrite(bytes, to: usageCacheURL, replacing: cacheVersion)
+            needsCacheRewrite = false
+            cacheVersion = bytes
+            damagedCache = false
+            usageCache = value
+        }
     }
 
     private func prepareDirectories() throws {
@@ -565,6 +929,21 @@ public actor AccountStore: AccountStoring {
         try checkTree(path)
         #endif
         try fileManager.removeItem(at: path)
+    }
+
+    private func checkedWrite(_ bytes: Data, to destination: URL, replacing old: Data?) throws {
+        #if os(Windows)
+        let status = bytes.withUnsafeBytes { buffer in
+            (old ?? Data()).withUnsafeBytes { previous in
+                switcher_checked_write(destination.path, buffer.baseAddress, buffer.count,
+                                       previous.baseAddress, previous.count, old == nil ? 0 : 1)
+            }
+        }
+        guard status == 0 else { throw windowsError(status) }
+        #else
+        guard try existingBytes(destination) == old else { throw AccountStoreError.activeCredentialMismatch }
+        try secureAtomicWrite(bytes, to: destination)
+        #endif
     }
 
     private func secureAtomicWrite(_ bytes: Data, to destination: URL) throws {

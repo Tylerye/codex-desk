@@ -56,6 +56,23 @@ namespace HarnessPanel {
             pollingVoice=true;
             try{await voiceManager.Refresh();}catch{}finally{pollingVoice=false;}
         }
+        TextBlock skyHint;
+        internal static string SkyHelp(string status){
+            switch(status){
+                case "Ждет панель":return "Открой Skydive и один раз коротко нажми назначенную клавишу";
+                case "Нет кнопки голоса":return "Открой Skydive и заверши знакомство с приложением, если оно еще на экране";
+                case "Нужен доступ":return "Разреши доступ к Skydive кнопкой выше и снова открой панель";
+                case "Нет доступа":return "Проверь доступ к панели Skydive и перезапусти модуль";
+                case "Панель свернута":return "Коротко нажми клавишу, чтобы раскрыть панель и переключить микрофон";
+                case "Процесс завершен":return "Выключи и снова включи диктовку Skydive";
+                default:return "Коротко нажми клавишу в чате Codex или в открытой панели Skydive";
+            }
+        }
+        void SetSkyHint(string status){
+            if(skyHint==null)return;
+            var message=SkyHelp(status);
+            if(skyHint.Text!=message)skyHint.Text=message;
+        }
         void RefreshVoiceView(){
             if(demo || closed || voiceManager==null)return;
             for(int i=0;i<2;i++){
@@ -74,9 +91,10 @@ namespace HarnessPanel {
                 if(i==1 && controls.ContainsKey("skyAllow")){
                     var grant=controls["skyAllow"];
                     var before=grant.Visibility;
+                    var previous=skyHint==null?null:skyHint.Text;SetSkyHint(label);
                     grant.Visibility=needsAccess?Visibility.Visible:Visibility.Collapsed;
                     grant.IsEnabled=available && !voiceManager.Busy;
-                    if(before!=grant.Visibility && middle.Children.Count>0)ResizePanel();
+                    if((before!=grant.Visibility || skyHint!=null && previous!=skyHint.Text) && middle.Children.Count>0 && IsLoaded)ResizePanel();
                 }
                 Hint(toggle,label=="Внешний модуль"?"Сначала закрой прежний обработчик":active?"Выключить диктовку":
                     i==1?"Включить диктовку Skydive":"Включить диктовку в Codex");
@@ -88,7 +106,11 @@ namespace HarnessPanel {
             if(!closed && settings.enabled[1])await SetVoice(1,true);
         }
         async void VoiceChange(int i,bool value){
-            if(demo){settings.enabled[i]=value;voiceLabels[i].Text=value?"Включено":"Выключено";SaveSoon();return;}
+            if(demo){
+                settings.enabled[i]=value;voiceLabels[i].Text=value?"Включено":"Выключено";
+                if(i==1){SetSkyHint(value?"Ждет панель":"Выключено");ResizePanel();}
+                SaveSoon();return;
+            }
             await SetVoice(i,value);
         }
         async void GrantSkyAccess(){

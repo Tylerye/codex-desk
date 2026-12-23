@@ -20,7 +20,10 @@ static class Program {
                 measured=DateTime.UtcNow.AddMinutes(-1),fiveReset=DateTime.Now.AddHours(2+i*.5),weekReset=DateTime.Now.AddDays(1+i%5),
                 plan=n==3?"Pro":n==5?"Free":"Plus"};
             if(n==3){v.slots[i].five=null;v.slots[i].fiveReset=null;}
-            if(n==5)v.slots[i].subscription=null;
+            if(n==5){
+                var free=v.slots[i];free.subscription=null;free.monthDays=30;
+                free.month=free.week;free.monthReset=DateTime.Now.AddDays(18);free.ApplyPeriod();
+            }
         }
         return v;
     }
@@ -131,6 +134,7 @@ static class Program {
             if(!demo){Startup.StopWaiting();ShellIdentity.Initialize();}
             var app=new Application();
             var win=new Pulse(demo,demo && args.Length>1?args[1]:"",mode=="--smoke",!demo,mode!="--smoke" && !(demo && args.Length>1 && args[1]=="tour"));
+            if(mode=="--demo" && args.Length==3 && args[1]=="tour" && args[2]=="accounts")win.Navigate(true);
             win.startHidden=watch && !win.settings.showOnStartup;
             if(win.startHidden){win.ShowActivated=false;win.Opacity=0;}
             if(installed)win.Loaded+=(o,e)=>{

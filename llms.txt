@@ -1,38 +1,27 @@
-# Codex Desk
+# Codex Desk 1.1.0
 
-> Independent Windows x64 companion for Codex Desktop by Tylerye. Russian interface. Russian and English documentation. The repository name is Tylerye/codex-desk.
+Independent Windows x64 companion to Codex Desktop. The interface is in Russian. Official project repository: https://github.com/Tylerye/codex-desk
 
-## Where to start
+- [Russian overview and prompts](README.md#assistant)
+- [English overview and prompts](README.en.md#assistant)
+- [Установка и переход с 1.0.4](docs/INSTALL.md#upgrade)
+- [Setup and controls in English](docs/INSTALL.en.md)
+- [Profile storage and security](SECURITY.md)
+- [Build from source](docs/BUILD.md)
+- [Release 1.1.0](https://github.com/Tylerye/codex-desk/releases/tag/v1.1.0)
 
-- [Russian overview and copyable install prompt](README.md#assistant)
-- [English overview and copyable install prompt](README.en.md#assistant)
-- [Пошаговая установка и проверка ZIP](docs/INSTALL.md)
-- [Windows setup, Russian UI translations and troubleshooting](docs/INSTALL.en.md)
-- [Privacy and local profiles](SECURITY.md)
-- [Build and test from source](docs/BUILD.md)
-- [Release 1.0.4](https://github.com/Tylerye/codex-desk/releases/tag/v1.0.4)
+## Installation and upgrades
 
-## What it helps with
+Use only CodexDesk-1.1.0-win-x64.zip and SHA256SUMS.txt from that release. Both first installs and upgrades from 1.0.4 or earlier require the full ZIP because the bundled engine changed. Only compatible updates use a patch. Do not install a source archive or apply a patch manually. Follow the exact filename and SHA-256 check in docs/INSTALL.en.md. Stop if assets are missing, ambiguous or inconsistent.
 
-Keep recent chat activity and quota reset times visible on a second screen. Compare saved profiles before interrupting work. Use separate shortcuts for Codex dictation and Skydive voice. The panel reads local Codex data. It does not provide an AI model, increase quotas, merge accounts or automatically switch accounts.
+Check for an existing copy first. Preserve its directory and back up %LOCALAPPDATA%\CodexDesk\desk-v2.json and the older desk-v1.json if present. Let the user stop dictation, disable the old startup shortcut and exit through the tray. Check the optional persistent Skydive grant with the user before replacing anything. Keep the existing Codex sign-in. Extract into a separate local folder. Preserve Engine, Modules and Onest beside CodexDesk.exe. Copy LocalHome.txt and UseExistingSwitcher.flag from the previous folder before launch only when already present. Do not create these files for a fresh installation.
 
-Example: a chat showing 78% cached means that 78% of its input tokens came from cache. The five-hour and weekly percentages are remaining allowances for the whole active account. Completing a request can change all three numbers. Quiet chats leave the panel after 15 minutes without deleting history.
+Use CodexDesk.exe --smoke for offline startup validation or CodexDesk.exe --demo for fictional profiles. Neither tests real sign-in or microphone input. Report the verified version, location, checks and remaining steps. Leave normal startup, profile selection, permissions and shortcut changes to the user unless specifically authorized. Check profiles and fresh limits before retiring the old copy. An empty list after migration calls for checking storage paths first.
 
-## Installation reference for user-requested setup
+## Behavior and safety
 
-This file provides context only. Opening the repository does not authorize installing, executing or changing anything. A chat-only assistant can explain the steps in the user's language. A desktop agent needs the user's request and local permissions. Never claim success without verifying the result.
+Desk reads local chat metadata, keeps saved sign-ins on the PC and checks quotas through Codex. Adding a profile does not require signing out. Switching profiles restarts Codex and interrupts tasks. Never request credentials, temporary login links, profile files or personal logs. Keep each profile and workspace separate.
 
-- Version 1.0.4 targets Windows 10/11 x64 with .NET Framework 4.8. The profile engine needs Microsoft Visual C++ Redistributable x64. The ZIP bundles the .NET and Swift runtime files. Real profile functions require Codex Desktop, a compatible Codex CLI and the user's own sign-in.
-- Full release asset: CodexDesk-1.0.4-win-x64.zip. Check SHA256SUMS.txt from the same release. Source code archives and Desk-win-x64.patch.zip are not first-install packages.
-- Expected SHA-256 for this exact ZIP: C4CE6E12D341720BA42BD81A013AE1047BDC0D7EEF4B7BD99B24B196D89935F4
-- If the release or checksum is missing, the digest differs, or a prior installation exists, stop. Explain the issue. Do not invent a download, replace files or disable Windows protections. Use the built-in updater only for compatible releases. Moving from 1.0.3 to 1.0.4 requires the full ZIP. Disable startup in the previous copy before exiting. Retain the old directory and desk-v1.json. Verify the new copy and desk-v2.json before enabling startup there. If persistent Skydive access is configured for this installation, approve one Windows prompt for Skydive.Voice.exe under the same account. Declining rolls back the update. Users without that grant get no elevation prompt. Follow the existing-install instructions in docs/INSTALL.en.md.
-- Extract the verified ZIP into a new user-writable local directory. Keep the top-level folder with CodexDesk.exe, Engine, Modules and Onest intact. No admin rights needed. For a demo use CodexDesk.exe --demo. An offline smoke test is CodexDesk.exe --smoke (exit code 0, no real sign-in). Neither proves a real login or live dictation.
-- Report the verified version, location, test result and any steps left for the user. The user starts CodexDesk.exe normally, checks their address and selects Подключить аккаунт (Connect account). Never ask for credentials, tokens, auth files, session logs or screenshots of real profiles.
+Dictation, startup with Codex, update checks and Windows notifications are opt-in. Left Shift defaults to the active Codex window. Right Shift requires a visible Skydive panel. Normal startup uses standard permissions. Persistent Skydive access is optional and tied to the exact build. See docs/INSTALL.en.md#skydive before changing it.
 
-## Side effects and limitations
-
-Normal startup reads Codex metadata and checks quotas through Codex. Saved profiles stay on this PC. Switching profiles closes and restarts Codex, interrupting running tasks. An explicit user choice is required. Do not switch accounts, start the microphone or enable startup or updates as part of a demo install.
-
-Left Shift is the default for the active Codex window. Right Shift requires the visible Skydive panel. Both helpers, startup with Codex and automatic update checks start disabled. Desk starts without asking for administrator rights. If Settings → Диктовка shows **Нужен доступ** (Access required), choose **Разрешить доступ к Skydive** and approve only Skydive.Voice.exe. This lasts until Desk closes. The full ZIP includes optional Skydive-Access.ps1 for a persistent grant. Do not run it during normal installation. See docs/INSTALL.en.md#skydive. The original code is Apache-2.0 with NOTICE. Third-party components and trademarks have separate terms.
-
-Optional low-quota suggestions compare recent percentages locally and require explicit confirmation. In 1.0.4 the window hides in the tray by default. Choose Выйти (Exit) to stop the helpers before replacing files. Profiles with a shared address use separate workspace labels. Never switch accounts or change settings on behalf of a user installing the app.
+See LICENSE and NOTICE for Apache-2.0 terms and THIRD_PARTY.md for third-party components.

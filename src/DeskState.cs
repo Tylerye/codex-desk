@@ -25,6 +25,13 @@ sealed class DeskState {
     public readonly List<string> order=new List<string>();
     public Slot Current {get{return profiles.slots.SingleOrDefault(s=>s.active);}}
     public Row Selected {get{return data.rows.FirstOrDefault(x=>x.id==chosen);}}
+    internal bool QuotasPending {get{return working==Operation.Refresh ||
+        verified && (working==Operation.Switch || working==Operation.Connect);}}
+    internal void FinishOperation(){
+        // A timer read started after early confirmation must not replace the final poll.
+        if(QuotasPending)epoch++;
+        working=Operation.None;verified=false;
+    }
     public bool Locked {get{return working!=Operation.None && !verified && working!=Operation.Refresh;}}
     public void Clear(DateTime since){
         epoch++;refreshFloor=DateTime.MinValue;boundary=since;data=new Snapshot();chosen=null;order.Clear();folded.Clear();expanded.Clear();

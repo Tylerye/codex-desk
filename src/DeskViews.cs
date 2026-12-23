@@ -132,7 +132,7 @@ partial class Pulse {
         if(existing!=null && existing.Content as string==value)return;
         var tip=new ToolTip{Content=value,FontFamily=art.font,Foreground=art.B(art.ink),
             Background=art.B(art.light?"FFF9FB":"241C27"),BorderBrush=art.B(art.edge),
-            FontSize=12.5,HasDropShadow=false,MaxWidth=295,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom,
+            FontSize=12.5,HasDropShadow=false,MaxWidth=295,Placement=System.Windows.Controls.Primitives.PlacementMode.Mouse,
             VerticalOffset=5,Template=tipTemplate};
         element.ToolTip=tip;
         ToolTipService.SetInitialShowDelay(element,680);
@@ -169,19 +169,30 @@ partial class Pulse {
         }
         return element==null;
     }
-    Button Support(string id="support"){
+    Button Support(string lead="Нужна помощь",string id="support"){
         const string address="https://t.me/Tylerye";
-        var contact=Txt("Напиши в Telegram",13,art.accent,600);
-        UIElement caption=id=="settingsContact"? (UIElement)Center(Line(Txt("Есть вопросы?",13,art.tone),Space(contact,5))):
-            Center(Txt("Написать @Tylerye в Telegram",12.5,art.ink,500));
-        var link=Btn(id,"Написать в Telegram",caption,()=>{
+        bool settingsLink=id=="settingsContact";
+        var intro=Txt(lead+(settingsLink?"":" —"),13,art.tone);
+        var contact=Txt(settingsLink?"Напиши в Telegram":"напиши мне в Telegram",13,art.accent,600);
+        var caption=Line(intro,Space(contact,5));
+        caption.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+        bool wrap=caption.DesiredSize.Width>panelWidth-44;
+        if(wrap){
+            caption.Orientation=Orientation.Vertical;
+            Center(intro);Center(Space(contact,0,2));
+        }
+        var link=Btn(id,intro.Text+" "+contact.Text,caption,()=>{
             if(snapshotMode)return;
             try{using(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(address){UseShellExecute=true})){}}
             catch{MessageBox.Show("Напиши в Telegram\n@Tylerye","Codex Desk");}
-        },30,12,false);
-        if(id=="settingsContact")link.Template=textAction;
-        Hint(link,"@Tylerye");
-        return link;
+        },wrap?46:30,0,false);
+        link.Template=textAction;
+        if(settingsLink)Hint(link,"@Tylerye");
+        return Center(link);
+    }
+    void FitSurface(Size size){
+        var bounds=new Rect(size);
+        if(root.Clip==null || root.Clip.Bounds!=bounds)root.Clip=new RectangleGeometry(bounds,30,30);
     }
     void InitLayout(){
         Content=root;
@@ -202,7 +213,7 @@ partial class Pulse {
         viewport.Content=middle;viewport.HorizontalContentAlignment=HorizontalAlignment.Stretch;
         feedback.TextWrapping=TextWrapping.Wrap;feedback.TextAlignment=TextAlignment.Center;feedback.FontSize=12;
         feedback.Margin=new Thickness(6,7,6,1);feedback.MaxHeight=44;
-        root.SizeChanged+=(o,e)=>root.Clip=new RectangleGeometry(new Rect(e.NewSize),30,30);
+        root.SizeChanged+=(o,e)=>FitSurface(root.RenderSize);
         ApplyArt();
     }
     void ApplyArt(){
@@ -257,12 +268,17 @@ partial class Pulse {
         if(closed)return;
         UpdateTray();
         if(inTray)return;
+        sortLayoutPending=false;
         DismissPicker(false);
         if(voiceTimer!=null)voiceTimer.Stop();
         if(downloading && !installing && state.page!=Screen.Settings && updateRequest!=null)updateRequest.Cancel();
-        if(accountScroll!=null)RememberList();
+        if(accountScroll!=null){
+            if(focus==null && state.page==Screen.Accounts && keyboardMode)
+                focus=controls.Where(p=>p.Value.IsKeyboardFocused).Select(p=>p.Key).FirstOrDefault();
+            RememberList();
+        }
         if(projectScroll!=null)homeOffset=projectScroll.VerticalOffset;
-        StopMotion();controls.Clear();accountScroll=null;projectScroll=null;readout=null;quotaHost=null;adviceHost=null;adviceStamp=null;
+        StopMotion();controls.Clear();accountScroll=null;layout=null;projectScroll=null;readout=null;quotaHost=null;adviceHost=null;adviceStamp=null;
         // Do not retain a disconnected visual tree through a row, tooltip, or shortcut label.
         if(projects!=null)projects.SizeChanged-=AlignAfterLayout;
         projects=null;lens=null;rows.Clear();cards.Clear();badges.Clear();tags.Clear();bins.Clear();listNote=null;
@@ -272,7 +288,7 @@ partial class Pulse {
         middle.Children.Clear();foot.Child=null;viewport.ScrollToHome();
         widthLimit=previewWidth>0?previewWidth:placement==null?714:placement.AvailableWidth;
         heightLimit=previewHeight>0?previewHeight:placement==null?900:placement.AvailableHeight;
-        panelWidth=Math.Min(widthLimit,state.page==Screen.Accounts && state.profiles.slots.Length>=4?714:414);
+        panelWidth=Math.Min(widthLimit,state.page==Screen.Accounts && state.profiles.slots.Length>=2?714:414);
         root.Width=panelWidth;
         header.Child=Header();
         UIElement body;
@@ -288,8 +304,8 @@ partial class Pulse {
         middle.Children.Add(body);
         ResumeVoiceStatus();
         ShowNotice();
-        ResizePanel();
-        if(accountScroll!=null)RestoreList();
+        ResizePanel(accountScroll!=null);
+        if(accountScroll!=null && focus==null)RestoreCardFocus();
         if(projectScroll!=null){projectScroll.ScrollToVerticalOffset(homeOffset);AlignLens(false);}
         Button dest;
         if(focus!=null && (keyboardMode || focus=="record") && controls.TryGetValue(focus,out dest) && dest.IsEnabled && !snapshotMode)
@@ -302,7 +318,7 @@ partial class Pulse {
         feedback.Visibility=String.IsNullOrWhiteSpace(state.notice) || state.page==Screen.Accounts?Visibility.Collapsed:Visibility.Visible;
         if(feedback.Visibility==Visibility.Visible)Hint(feedback,feedback.Text);
     }
-    void ResizePanel(){
+    void ResizePanel(bool restoreList=false){
         if(closed || inTray || WindowState==WindowState.Minimized)return;
         // A reused ScrollViewer can report the previous page until the next layout pass.
         // Measure the new content directly, even when the outer width has not changed.
@@ -314,8 +330,10 @@ partial class Pulse {
             list.Measure(contentSize);
             projectScroll.Height=Math.Min(350,Math.Ceiling(list.DesiredSize.Height));
             projectScroll.InvalidateMeasure();
-            middle.Children[0].InvalidateMeasure();
         }
+        // A quota refresh replaces a nested child before WPF invalidates the home stack.
+        // Measure the stack now so this resize includes every new tariff card.
+        if((projectScroll!=null || quotaHost!=null) && middle.Children.Count>0)middle.Children[0].InvalidateMeasure();
         header.InvalidateMeasure();middle.InvalidateMeasure();foot.InvalidateMeasure();
         header.Measure(contentSize);middle.Measure(contentSize);foot.Measure(contentSize);feedback.Measure(contentSize);
         double fixedHeight=29+header.DesiredSize.Height+foot.DesiredSize.Height+feedback.DesiredSize.Height;
@@ -329,15 +347,20 @@ partial class Pulse {
         // Updating Window.Width and Window.Height separately makes WPF resize the
         // transparent HWND twice at the old origin. Commit the final bounds in one call.
         var size=new Size(panelWidth,h);
+        // SizeChanged runs after layout. Never expose the old narrow clip to the
+        // layered window while committing the wider page (or vice versa).
+        FitSurface(size);
         if(placement!=null){
             // Prepare the new page at its final size before the HWND changes.
             root.Measure(size);
             root.Arrange(new Rect(size));
+            if(restoreList)RestoreList();
             placement.Place(panelWidth,h,state.page);
         }else{Width=panelWidth;Height=h;}
         root.Measure(size);
         root.Arrange(new Rect(size));
         root.UpdateLayout();
+        if(restoreList && placement==null)RestoreList();
     }
     internal Button Control(string key){return controls[key];}
     internal void Click(string key){

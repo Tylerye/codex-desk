@@ -17,6 +17,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
     private readonly Task stderr;
     private readonly DesktopController desktop = new(ct => DesktopController.DiscoverAsync(null, ct));
     private int nextID;
+    private bool timedOut;
     public AccountSnapshot State { get; private set; } = AccountSnapshot.Empty;
     public event Action? Changed;
 
@@ -33,6 +34,7 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         if (activeHome != null) start.Environment["CODEX_HOME"] = activeHome;
         if(discoverCli){
             string? cli=CliDiscovery.Find(Environment.GetEnvironmentVariable("CODEX_CLI_PATH"));
+            start.Environment["DESK_CLI_DISABLED"]=cli==null?"1":"0";
             if(cli==null)start.Environment.Remove("CODEX_CLI_PATH");
             else start.Environment["CODEX_CLI_PATH"]=cli;
         }
@@ -61,9 +63,13 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
         try {
             var message = JsonSerializer.SerializeToNode(command)!.AsObject();
             message["id"] = id;
-            await WriteAsync(message);
-            await completion.Task;
-        } finally { pending.TryRemove(id, out _); }
+            var deadline=TimeSpan.FromSeconds(message["command"]?.ToString() switch {
+                "switch"=>90,"initializeVerified"=>45,"cancelAdd"=>5,_=>30
+            });
+            await WriteAsync(message).WaitAsync(TimeSpan.FromSeconds(5));
+            await completion.Task.WaitAsync(deadline);
+        } catch(TimeoutException){timedOut=true;throw;}
+        finally { pending.TryRemove(id, out _); }
     }
 
     private async Task WriteAsync(object message)
@@ -132,11 +138,12 @@ public sealed class CoreClient : IAccountClient, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        process.StandardInput.Close();
+        try { await Task.Run(()=>process.StandardInput.Close()).WaitAsync(TimeSpan.FromSeconds(2)); }
+        catch(IOException) { } catch(TimeoutException){timedOut=true;}
         try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (TimeoutException) { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        catch (TimeoutException) { if (!timedOut && !process.HasExited) process.Kill(entireProcessTree: true); }
         lifetime.Cancel();
-        try { await Task.WhenAll(reader, stderr); } catch (OperationCanceledException) { }
+        try { await Task.WhenAll(reader, stderr).WaitAsync(TimeSpan.FromSeconds(3)); } catch (OperationCanceledException) { } catch (TimeoutException) { }
         process.Dispose(); lifetime.Dispose(); writeLock.Dispose();
     }
 }

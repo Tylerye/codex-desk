@@ -5,7 +5,9 @@ $ErrorActionPreference='Stop'
 $inputArchive=[IO.File]::OpenRead((Resolve-Path -LiteralPath $Archive).Path)
 try {
     $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputArchive))
+    $stable='C4CE6E12D341720BA42BD81A013AE1047BDC0D7EEF4B7BD99B24B196D89935F4'
     $trusted=@{
+        $stable='CodexDesk-1.0.4-win-x64'
         '1D3E74123806CAA7A581647CCD3EC2E70DBACDB0C489B1A4C4A0C0D47FA1B37B'='CodexDesk-1.0.3-win-x64'
         '822E138880D55300567EDB09E89300AABE49AAE876E517FA605B3C4AF989981C'='CodexDesk-1.0.2-win-x64'
         '9A69C4788C21C1951E9E41A181DD5E6A84FD3EEFB49BC368CC031802D9D29885'='CodexDesk-1.0.1-win-x64'

@@ -26,7 +26,34 @@ partial class Pulse {
     }
 }
 static partial class Tests {
+    static void CheckAlerts(){
+        var prefs=new DeskSettings();
+        var a=Program.ExampleProfiles(2).slots;
+        var s=a[0];
+        foreach(var entry in a){
+            entry.five=5;entry.week=6;entry.fiveReset=now.AddHours(1);entry.weekReset=now.AddDays(1);
+            entry.measured=now;entry.plan=entry.active?"Team":"Business";
+        }
+        Check(!prefs.notifyTray && !prefs.notifyLimit && Pulse.LowLimit(s,s.id,prefs,now,now)==null,"alerts default off");
+        Check(QuotaTotals.Compute(a,now).plans["Business"].profiles==2 && s.Badge==s.DisplayPlan,"business label");
+        prefs.notifyLimit=true;
+        Func<string> read=()=>Pulse.LowLimit(s,s.id,prefs,now,now);
+        s.pollFailed=true;Check(read()==null,"no alert after failed poll");s.pollFailed=false;
+        s.invalid=true;Check(read()==null,"no alert for invalid slot");s.invalid=false;
+        s.measured=now.AddMinutes(-7);Check(read()==null,"no stale alert");s.measured=now;
+        Check(Pulse.LowLimit(s,a[1].id,prefs,now,now)==null,"identity mismatch alert");
+        var first=read();
+        Check(first!=null && first.Contains("5%") && !first.Contains("@") && read()==null,"one alert at threshold");
+        s.week=0;Check(read().Contains("0%") && read()==null,"separate weekly alert");
+        s.fiveReset=now;Check(read()==null,"no expired alert");
+        s.fiveReset=now.AddHours(2);Check(read()!=null && read()==null,"new window");
+        a[1].active=true;s.active=false;
+        Check(read()==null && Pulse.LowLimit(a[1],a[1].id,prefs,now,now)!=null,"separate profiles");
+        s.active=true;a[1].active=false;Check(read()==null,"switch back without duplicate");
+        Check(!Pulse.SkyHelp("Ждет панель").Contains("Space") && Pulse.SkyHelp("Ждет панель").Contains("Skydive") && Pulse.SkyHelp("Нужен доступ").Contains("доступ"),"voice guidance");
+    }
     static void CheckTotals(){
+        CheckAlerts();
         var slots=Program.ExampleProfiles(9).slots;
         foreach(var s in slots){
             s.five=80;s.week=30;s.fiveReset=now.AddHours(1);s.weekReset=now.AddDays(3);

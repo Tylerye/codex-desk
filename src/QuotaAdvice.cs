@@ -18,7 +18,8 @@ internal sealed class QuotaAdvice {
     }
     static int Reserve(Slot s,DateTime now){
         if(s.stale || !Fresh(s.measured,now) || !Live(s.week,s.weekReset,now))return -1;
-        if(s.plan=="Pro" && !s.five.HasValue && !s.fiveReset.HasValue)return s.week.Value;
+        if(s.Monthly)return -1;
+        if(s.plan=="Pro")return s.week.Value;
         if(!Live(s.five,s.fiveReset,now))return -1;
         return Math.Min(s.five.Value,s.week.Value);
     }
@@ -28,8 +29,8 @@ internal sealed class QuotaAdvice {
         var slots=state.profiles.slots;
         if(slots.Length<2 || slots.Count(s=>s.active)!=1 || state.Current.id!=state.identity.active)return null;
         var q=state.data.quota;
-        if(q.month.HasValue || state.Current.pollFailed || state.Current.invalid)return null; // The profile cache has no comparable monthly window.
-        bool five=state.data.Measured(false)>=state.refreshFloor && Live(q.five,q.fiveReset,now) && q.five<=prefs.Warning && Fresh(state.data.Measured(false),now);
+        if(q.month.HasValue || state.Current.Monthly || state.Current.pollFailed || state.Current.invalid)return null; // Do not compare monthly and weekly reserves.
+        bool five=!state.Current.SingleWindow && state.data.Measured(false)>=state.refreshFloor && Live(q.five,q.fiveReset,now) && q.five<=prefs.Warning && Fresh(state.data.Measured(false),now);
         bool week=state.data.Measured(true)>=state.refreshFloor && Live(q.week,q.weekReset,now) && q.week<=prefs.Warning && Fresh(state.data.Measured(true),now);
         if(!five && !week)return null;
         bool weekly=week && (!five || q.week<=q.five);
@@ -94,7 +95,7 @@ partial class Pulse {
         adviceHost.Child=Space(Glass(Space(grid,compact?10:14,9,5,9),18,0,true),0,9);
     }
     FrameworkElement ChoiceRow(string id,string[] labels,int selected,Action<int> select){
-        var grid=Columns(labels.Length==2?new double[]{-1,3,-1}:new double[]{-1,3,-1,3,-1});
+        var grid=Columns(Enumerable.Range(0,labels.Length*2-1).Select(i=>i%2==0?-1d:3d).ToArray());
         for(int i=0;i<labels.Length;i++){
             int index=i;bool active=i==selected;
             var b=Btn(id+i,labels[i],Center(Txt(labels[i],compact?12.5:13.5,
@@ -122,12 +123,23 @@ partial class Pulse {
         var box=Stack(Option("Предлагать аккаунт",Toggle("adviceOn","Предлагать аккаунт",settings.suggestProfile,v=>{
             settings.suggestProfile=v;AdviceChanged("adviceOn");
         })));
-        if(settings.suggestProfile){
+        box.Children.Add(Option("Уведомлять о лимите",Toggle("notifyLimit","Уведомлять о низком лимите",settings.notifyLimit,v=>{
+            settings.notifyLimit=v;RedrawOption("notifyLimit");
+            if(v && tour)ShowLimitAlert();
+        }),38));
+        box.Children.Add(Option("Уведомлять о сворачивании",Toggle("notifyTray","Уведомлять при сворачивании в трей",settings.notifyTray,v=>{
+            settings.notifyTray=v;SaveSoon();
+        }),38));
+        if(settings.notifyLimit)
+            box.Children.Add(Space(Txt("По одному уведомлению до сброса каждого лимита",12.5,art.tone,400,true),0,2,0,7));
+        if(settings.suggestProfile || settings.notifyLimit){
             var thresholds=new[]{5,10,20};
-            box.Children.Add(Space(Txt("Показывать, когда осталось не больше",13,art.tone),0,3,0,7));
+            box.Children.Add(Space(Txt("Порог остатка на 5 часов или неделю",13,art.tone),0,3,0,7));
             box.Children.Add(ChoiceRow("limit:",new[]{"5%","10%","20%"},Array.IndexOf(thresholds,settings.Warning),i=>{
                 settings.warningPercent=thresholds[i];AdviceChanged("limit:"+i);
             }));
+        }
+        if(settings.suggestProfile){
             box.Children.Add(Space(Txt("Какой профиль предложить",13,art.tone),0,12,0,7));
             box.Children.Add(ChoiceRow("order:",compact?new[]{"Больше","Меньше"}:new[]{"Больше запаса","Меньше запаса"},settings.preferSmaller?1:0,i=>{
                 settings.preferSmaller=i==1;AdviceChanged("order:"+i);

@@ -35,11 +35,11 @@ docs/*
 !docs/images/
 docs/images/*
 !docs/images/home.png
-!docs/images/ruby.png
-!docs/images/amber.png
-!docs/images/jade.png
-!docs/images/north.png
-!docs/images/linear-dark.png
+!docs/images/compact.png
+!docs/images/color.png
+!docs/images/keys.png
+!docs/images/list.png
+!docs/images/sorting.png
 !docs/images/totals.png
 !docs/images/switch.png
 !docs/images/add.png
@@ -52,7 +52,7 @@ docs/images/*
 !docs/images/accounts.png
 !docs/images/advice.png
 !docs/images/suggestions.png
-!docs/images/linear.png
+!docs/images/black.png
 !docs/images/icons.png
 
 # Source files only, including nested components
@@ -64,6 +64,7 @@ src/**
 tests/**
 !tests/**/
 !tests/**/*.cs
+!tests/Conflict.swift
 scripts/**
 !scripts/**/
 !scripts/*.ps1

@@ -42,8 +42,8 @@ class Snapshot {
         var current=profiles.slots.First(x=>x.active);
         if(current.stale || !current.measured.HasValue || current.measured>now || current.measured<=now.AddMinutes(-20))return;
 
-        if(!current.five.HasValue && !current.week.HasValue)return;
-        MergeQuota(new Row{time=current.measured.Value,five=current.five,week=current.week,fiveReset=current.fiveReset,weekReset=current.weekReset});
+        if(!current.five.HasValue && !current.week.HasValue && !current.month.HasValue)return;
+        MergeQuota(new Row{time=current.measured.Value,month=current.month,monthReset=current.monthReset,monthDays=current.monthDays,five=current.five,week=current.week,fiveReset=current.fiveReset,weekReset=current.weekReset});
         quotaAge=current.age;
     }
     // Keep the two quota windows independently. A newer event can omit one of them.
@@ -62,6 +62,7 @@ class Snapshot {
         if(sample.time>quota.time)quota.time=sample.time;
     }
     DateTime fiveTime,weekTime,monthTime;
+    internal DateTime MonthMeasured {get{return monthTime==default(DateTime) && quota!=null?quota.time:monthTime;}}
     internal DateTime Measured(bool weekly){
         var t=weekly?weekTime:fiveTime;
         return t==default(DateTime) && quota!=null?quota.time:t;

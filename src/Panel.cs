@@ -19,7 +19,13 @@ partial class Pulse:Window {
     internal readonly bool demo,snapshotMode;
     readonly string settingsPath;
     readonly DispatcherTimer refresh=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
-    readonly DispatcherTimer sync=new DispatcherTimer{Interval=TimeSpan.FromMinutes(1)};
+    static readonly int[] Intervals={1,2,3,5};
+    readonly DispatcherTimer sync=new DispatcherTimer();
+    void ApplyInterval(){
+        bool running=sync.IsEnabled;
+        sync.Stop();sync.Interval=TimeSpan.FromMinutes(settings.Minutes);
+        if(running)sync.Start();
+    }
     readonly DispatcherTimer save=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(280)};
     WindowPlacement placement;
     bool closed,reading,automatic,movePending,dragging,again,closing;
@@ -28,7 +34,7 @@ partial class Pulse:Window {
     CancellationTokenSource cancelLogin;
     Source.Reader reader=new Source.Reader();
     internal string lastSummary;
-    internal string quotaProblem;
+    internal string quotaProblem,pollFailure;
     bool copyLogin;
     bool tour;
     void RenewExamples(){
@@ -38,6 +44,7 @@ partial class Pulse:Window {
             slot.measured=now;slot.age="только что";
             if(slot.fiveReset<=now)slot.fiveReset=now.AddHours(3);
             if(slot.weekReset<=now)slot.weekReset=now.AddDays(3);
+            if(slot.monthReset<=now)slot.monthReset=now.AddDays(slot.monthDays);
         }
         state.data.UseActiveQuota(state.profiles,now);
     }
@@ -73,11 +80,18 @@ partial class Pulse:Window {
             if(!snapshotMode && demo)Draw();
             if(!demo){CheckLogin();StartVoice();ConfigureUpdates();Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(ReadyTaskbar));}
         };
-        refresh.Tick+=(o,e)=>Poll();
-        if(tour)sync.Start();
+        refresh.Tick+=(o,e)=>{
+            if(!tour){Poll();return;}
+            if(inTray || picker!=null || state.working!=Operation.None)return;
+            if(state.page==Screen.Accounts && accountScroll!=null)RefreshCards(state.profiles);
+            if(state.page==Screen.Home){Quotas();ResizePanel();}
+        };
+        ApplyInterval();
+        if(tour){sync.Start();Schedule();}
         sync.Tick+=(o,e)=>{
             if(tour && state.page!=Screen.Confirm){
                 RenewExamples();
+                if(!inTray && state.page==Screen.Accounts && accountScroll!=null && picker==null)RefreshCards(state.profiles,true);
                 if(!inTray && state.page==Screen.Home){Quotas();ResizePanel();}
             }
             UpdateTray();if(automatic && CanSync(state.working!=Operation.None,reading,
@@ -90,6 +104,7 @@ partial class Pulse:Window {
             }
             else if(!inTray && WindowState==WindowState.Normal && IsLoaded){
                 QueuePlacement(false);
+                if(tour)Schedule();
                 if(!demo){Schedule();Poll();ResumeVoiceStatus();}
             }
         };
@@ -142,7 +157,7 @@ partial class Pulse:Window {
     void SaveNow(){
         save.Stop();
         if(!settings.Save(settingsPath)){
-            state.notice="Настройки действуют только до выхода. Проверь доступ к папке Desk";
+            state.notice="Настройки действуют до выхода\nПроверь доступ к папке Desk";
             ShowNotice();UpdateRange();ResizePanel();
         }
     }
@@ -178,7 +193,18 @@ partial class Pulse:Window {
     }
     internal void History(bool forward){
         if(changingKeys)return;
-        if(state.Locked){if(cancelLogin!=null && !forward){cancelLogin.Cancel();Stage("Отменяю вход");}return;}
+        if(state.Locked){
+            if(cancelLogin!=null && !forward){
+                if(!cancelLogin.IsCancellationRequested){
+                    cancelLogin.Cancel();
+                    state.page=Screen.Accounts;state.notice="Отменяю вход";
+                    Draw();
+                }else if(state.page==Screen.Accounts){
+                    state.page=Screen.Home;Draw();
+                }
+            }
+            return;
+        }
         if(forward){
             if(state.page==Screen.Home && state.forwardList){bool manage=state.forwardManage;Navigate(true);state.forwardManage=manage;}
             else if(state.page==Screen.Accounts && state.forwardManage){state.manage=true;state.forwardManage=false;UpdateActions();}
@@ -204,8 +230,8 @@ partial class Pulse:Window {
     }
     void Schedule(){
         refresh.Stop();
-        if(!demo && !closed && !inTray && WindowState==WindowState.Normal && state.identity.Connected){
-            refresh.Interval=TimeSpan.FromSeconds(state.page==Screen.Accounts?10:5);
+        if((!demo || tour) && !closed && !inTray && WindowState==WindowState.Normal && state.identity.Connected){
+            refresh.Interval=TimeSpan.FromSeconds(tour?15:state.page==Screen.Accounts?10:5);
             refresh.Start();
         }
     }
@@ -214,17 +240,41 @@ partial class Pulse:Window {
     }
     internal void Scenario(string name){
         if(!demo)throw new InvalidOperationException();
-        state.Clear(DateTime.MinValue);state.notice=state.error=null;state.pending=Operation.None;
+        accountScroll=null;
+        pollFailure=quotaProblem=null;state.Clear(DateTime.MinValue);state.notice=state.error=null;state.pending=Operation.None;
         allLimits=false;state.fromHome=false;state.manage=false;state.page=Screen.Home;anchor=focusedSlot=Guid.Empty;rowOffset=homeOffset=0;
         bool welcome=name=="welcome"||name=="missing";
         state.profiles=Program.ExampleProfiles(welcome?0:name=="six"?6:10);
         state.identity=new Identity{label="studio@example.com",active=welcome?Guid.Empty:state.Current.id,code=name=="missing"?28:0};
         state.profiles.emptyStore=welcome;
+        if(name=="conflict"){
+            state.identity=new Identity{conflict=true,code=47,expected=state.Current.id,existing=state.Current.id,
+                key=new string('A',64),label=state.Current.email};
+            state.page=Screen.Welcome;return;
+        }
+        if(name=="first-failure"){
+            state.profiles=Program.ExampleProfiles(1);
+            state.Current.measured=state.Current.fiveReset=state.Current.weekReset=null;
+            state.Current.five=state.Current.week=null;
+            pollFailure=quotaProblem=Profiles.Status(10,false);return;
+        }
+        if(name=="loggedout"){
+            state.identity=new Identity{code=28};state.page=Screen.Welcome;return;
+        }
+        if(name=="failed"){
+            var missed=state.profiles.slots[1];
+            missed.pollFailed=missed.stale=true;missed.pollProblem=Profiles.Result.Diagnosis("timeout");
+            quotaProblem=missed.pollProblem;state.page=Screen.Accounts;return;
+        }
         if(name=="mismatch" || name=="saved"){
             bool saved=name=="saved";
             state.identity=new Identity{code=47,expected=state.Current.id,key=new string('A',64),
                 existing=saved?state.profiles.slots[1].id:Guid.Empty,label=saved?state.profiles.slots[1].email:"work@example.com"};
             state.page=Screen.Welcome;return;
+        }
+        if(name=="one" || name=="many" || name=="capacity"){
+            state.profiles=Program.ExampleProfiles(name=="one"?1:name=="many"?24:100);
+            name="accounts";
         }
         if(name=="tour"){
             state.profiles=Program.ExampleProfiles(7);
@@ -241,6 +291,8 @@ partial class Pulse:Window {
         if(welcome)state.page=Screen.Welcome;
         else{
             state.Apply(Program.Sample(DateTime.UtcNow,name=="advice"?"done":name),settings.For(state.identity.active));
+            state.Current.fiveReset=state.data.quota.fiveReset;
+            state.Current.weekReset=state.data.quota.weekReset;
             if(name=="advice"){
                 settings.suggestProfile=true;
                 state.data.quota.five=state.Current.five=4;
@@ -256,16 +308,16 @@ partial class Pulse:Window {
         }
     }
     void InvalidateSession(DateTime since){
-        quotaProblem=null;
+        pollFailure=quotaProblem=null;
         state.Clear(since);reader=new Source.Reader();homeOffset=0;projectScroll=null;
     }
     sealed class Session {
         internal Identity login;
         internal Profiles profiles;
         internal string stamp;
-        public static Session Read(){
+        public static Session Read(Profiles stable=null){
             string before=Profiles.Stamp();
-            var profiles=Profiles.Get(true);
+            var profiles=Profiles.Get(true,stable);
             Identity login=profiles.message!=null && !profiles.emptyStore?new Identity{code=20}:Profiles.Inspect();
             var after=Profiles.Stamp();
             if(before==null || before!=after || login.New && !profiles.emptyStore ||
@@ -289,7 +341,12 @@ partial class Pulse:Window {
     }
     async void CheckLogin(){
         if(reading || closed || state.working!=Operation.None)return;
-        if(demo){state.identity.code=0;state.page=Screen.Welcome;Draw();return;}
+        if(demo){
+            if(tour && state.identity.conflict)Scenario("conflict");
+            else if(tour && state.identity.code==28)Scenario("saved");
+            else{state.identity.code=0;state.page=Screen.Welcome;}
+            Draw();return;
+        }
         reading=true;
         var former=state.identity;
         state.identity=new Identity{code=-1};state.notice=null;state.error=null;state.page=Screen.Welcome;Draw();
@@ -311,7 +368,9 @@ partial class Pulse:Window {
         string previous=Signature(state.data);
         state.Apply(snapshot,settings.For(state.identity.active));UpdateTray();
         if(controls.ContainsKey("limits:0")!=(state.profiles.slots.Length>1) || !allLimits && (previous!=Signature(snapshot) || readout==null && snapshot.rows.Count!=0)){Draw();return;}
-        bool had=adviceStamp!=null;Readout();Quotas();if(allLimits || had!=(adviceStamp!=null))ResizePanel();
+        // A failed or recovered quota read changes the current card height even
+        // when the list of chats and the suggested account have not changed.
+        Readout();Quotas();ResizePanel();
     }
     static string Signature(Snapshot data){
         return String.Join("\n",data.rows.Select(x=>x.id+"|"+x.title+"|"+x.projectKey+"|"+x.project+"|"+x.finished+"|"+x.quiet+"|"+x.aborted+"|"+x.input.HasValue+"|"+x.taskTokens.HasValue))+"#"+data.status;
@@ -322,6 +381,7 @@ partial class Pulse:Window {
         if(reading){again=true;return;}
         reading=true;
         var epoch=state.epoch;var screen=state.page;var source=reader;
+        var stable=state.QuotasPending?state.profiles:null;
         var selected=state.chosen;var boundary=state.boundary;var owner=state.identity.active;
         bool recheck=false;
         try{
@@ -329,7 +389,7 @@ partial class Pulse:Window {
             var identityKey=state.identity.key;
             var result=await Task.Run(()=>{
                 string before=Profiles.Stamp();
-                var list=Profiles.Get(true);
+                var list=Profiles.Get(true,stable);
                 bool mismatch=before==null || !list.slots.Any(x=>x.active && x.id==owner);
                 if(!mismatch && before!=stamp){
                     // A credential renewal can touch the files without changing the account.
@@ -391,26 +451,53 @@ partial class Pulse:Window {
         if((change||remove||add) && state.source!=from.active)return;
         var id=target==null?Guid.Empty:target.id;
         var start=DateTime.UtcNow;
-        var generation=mutation?++state.epoch:state.epoch;
+        // Confirmation can arrive while the host is already replacing cache entries.
+        // Retain the last complete per-profile readings, never the active chat snapshot.
+        var baseline=state.profiles;
+        var generation=++state.epoch;
         state.verified=false;state.working=op;sync.Stop();
         if(add)cancelLogin=new CancellationTokenSource();
         var token=add?cancelLogin.Token:CancellationToken.None;
-        if(mutation){refresh.Stop();state.notice="Проверяю профиль";Draw();}
+        bool drawOnFinish=false;
+        if(mutation){
+            refresh.Stop();state.notice="Проверяю профиль";
+            // A simulated removal has no I/O. Keep the confirmation at its current
+            // size for this dispatcher turn instead of flashing a progress page.
+            if(demo && !testTransport && remove){
+                controls["confirm"].IsEnabled=controls["cancel"].IsEnabled=controls["back"].IsEnabled=false;
+            }else Draw();
+        }
         else if(allLimits && !inTray && state.page==Screen.Home){if(!background){state.notice=null;ShowNotice();}Quotas();ResizePanel();}
         else if(accountScroll!=null){state.notice="Обновляю лимиты";UpdateActions();}
         try{
             await Dispatcher.Yield(DispatcherPriority.Background);
+            if(add && token.IsCancellationRequested){
+                state.pending=Operation.None;state.notice="Добавление отменено";
+                if(state.page!=Screen.Home)state.page=Screen.Accounts;
+                drawOnFinish=true;
+                return;
+            }
             int code=0;
             Session after;
             if(demo && !testTransport){
                 if(op==Operation.Refresh){
-                    foreach(var slot in state.profiles.slots)slot.measured=DateTime.UtcNow;
+                    foreach(var slot in state.profiles.slots){
+                        slot.measured=DateTime.UtcNow;
+                        if(tour){slot.pollFailed=slot.stale=false;slot.pollProblem=null;}
+                    }
+                    if(tour)pollFailure=quotaProblem=null;
                     RenewExamples();
                 }
-                if(simulateFailure)code=14;
+                if(tour && add){
+                    Stage("Демо — жду вход в браузере");
+                    try{await Task.Delay(2500,token);}catch(OperationCanceledException){}
+                }
+                if(add && token.IsCancellationRequested)code=40;
+                else if(simulateFailure)code=14;
                 else if(add){
                     var n=state.profiles.slots.Length+1;
-                    var extra=new Slot{id=Guid.NewGuid(),email="demo"+n+"@example.com"};
+                    var extra=new Slot{id=Guid.NewGuid(),email="demo"+n+"@example.com",plan="Plus",five=100,week=100,
+                        fiveReset=start.AddHours(5),weekReset=start.AddDays(7),measured=start,age="<1 мин"};
                     state.profiles.slots=state.profiles.slots.Concat(new[]{extra}).ToArray();
                 }else if(remove)state.profiles.slots=state.profiles.slots.Where(x=>x.id!=id).ToArray();
                 else if(change){foreach(var slot in state.profiles.slots)slot.active=slot.id==id;}
@@ -422,12 +509,12 @@ partial class Pulse:Window {
                 after=new Session{profiles=state.profiles,login=new Identity{active=state.Current.id,label=state.Current.email}};
             }else{
                 Action<string> stage=message=>Dispatcher.BeginInvoke(new Action(()=>{
-                    if(!closed && state.working==op && generation==state.epoch && !background && !closing &&
+                    if(!token.IsCancellationRequested && !closed && state.working==op && generation==state.epoch && !background && !closing &&
                        !(op==Operation.Refresh && allLimits && state.page==Screen.Home))Stage(message);
                 }));
                 Action<Guid> verified=active=>{
                     if(!connect && !change)return;
-                    var live=Session.Read();
+                    var live=Session.Read(baseline);
                     if(live.login.active!=active || !live.login.Connected)return;
                     Dispatcher.BeginInvoke(new Action(()=>{
                         if(closed || state.working!=op || state.epoch!=generation || closing)return;
@@ -453,11 +540,14 @@ partial class Pulse:Window {
             if(!after.login.Connected || (!connect && !change && after.login.active!=expected) ||
                 (change && after.login.active!=id && after.login.active!=from.active) || early && after.login.active!=state.identity.active){
                 if(after.login.Connected)after.login=new Identity{code=28};
-                ApplySession(after);state.error=Profiles.Status(code==0?28:code,mutation);
+                ApplySession(after);state.error=after.login.conflict?null:Profiles.Status(code==0?28:code,mutation);
                 state.notice=null;Draw();return;
             }
             lastStamp=after.stamp;state.identity=after.login;
-            if(op==Operation.Refresh)quotaProblem=code==0?operationResult.Problem:Profiles.Status(code,false);
+            if(op==Operation.Refresh){
+                pollFailure=code==0?null:Profiles.Status(code,false);
+                quotaProblem=pollFailure??operationResult.Problem;
+            }
             if(change){
                 var result=DeskState.SwitchResult(code,from.active,id,after.login.active);
                 if(result==Outcome.Unchanged){
@@ -488,23 +578,26 @@ partial class Pulse:Window {
                     int oldIndex=Array.FindIndex(previous,x=>x.id==anchor);
                     anchor=state.profiles.slots[Math.Max(0,Math.Min(oldIndex,state.profiles.slots.Length-1))].id;
                 }
-                state.notice=code==40?"Добавление отменено":add?"Профиль сохранен":"Профиль удален";
-                state.page=Screen.Accounts;state.manage=false;state.pending=Operation.None;state.target=null;
+                state.notice=code==40?"Добавление отменено":add?"Профиль сохранен\nВход не изменился":"Профиль удален";
+                if(!add || !token.IsCancellationRequested || state.page!=Screen.Home)state.page=Screen.Accounts;
+                state.manage=false;state.pending=Operation.None;state.target=null;
             }else if(allLimits && state.page==Screen.Home){
                 if(!background)state.notice=null;
             }else if(!background || state.page==Screen.Accounts){
                 state.notice=code!=0?Profiles.Status(code,false):demo?"Лимиты обновлены":operationResult.Summary??"Лимиты обновлены";
             }
-            if(mutation && code==0)quotaProblem=operationResult.Problem;
+            if(mutation && code==0){quotaProblem=operationResult.Problem;if(operationResult.Summary!=null)pollFailure=null;}
             if(!demo && (op==Operation.Refresh || operationResult.Summary!=null))
                 state.refreshFloor=code==0?DateTime.MinValue:start;
+            if(code==0 && (op==Operation.Refresh || change || connect || add))ShowLimitAlert(after.profiles);
             if(inTray){
                 state.profiles=after.profiles;
                 state.data.UseActiveQuota(after.profiles,DateTime.UtcNow);
                 return;
             }
-            if(!early && mutation)Draw();
-            else if(state.page==Screen.Accounts)RefreshCards(after.profiles);
+            // The header, toolbar and cards must all see the completed operation.
+            if(!early && mutation)drawOnFinish=true;
+            else if(state.page==Screen.Accounts)RefreshCards(after.profiles,demo);
             else{
                 state.profiles=after.profiles;
                 if(state.page==Screen.Home){state.data.UseActiveQuota(after.profiles,DateTime.UtcNow);Quotas();ShowNotice();ResizePanel();}
@@ -520,14 +613,14 @@ partial class Pulse:Window {
                 state.page=state.fromHome?Screen.Home:Screen.Accounts;
                 state.pending=Operation.None;state.target=null;state.manage=false;state.fromHome=false;
             }
-            state.working=Operation.None;state.verified=false;UpdateTray();
+            state.FinishOperation();UpdateTray();
             if(!closed){
                 if(closing)Close();
                 else{
                     if((tour || automatic) && state.identity.Connected)sync.Start();
-                    if(!inTray && (state.page==Screen.Welcome || state.page==Screen.Error))Draw();
-                    if(!inTray && accountScroll!=null){UpdateActions();ResizePanel();}
-                    if(!inTray && state.page==Screen.Home && quotaHost!=null){
+                    if(!inTray && (drawOnFinish || state.page==Screen.Welcome || state.page==Screen.Error))Draw();
+                    if(!drawOnFinish && !inTray && accountScroll!=null){UpdateActions();ResizePanel();}
+                    if(!drawOnFinish && !inTray && state.page==Screen.Home && quotaHost!=null){
                         if(allLimits)Quotas();else RefreshAdvice();
                         ResizePanel();
                     }

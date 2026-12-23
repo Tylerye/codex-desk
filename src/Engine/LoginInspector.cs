@@ -11,7 +11,7 @@ internal static class LoginInspector {
         public string Key => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Account+"\n"+Email?.ToUpperInvariant())));
     }
     internal sealed record Inspection(Login Identity,Guid Active,bool Empty,Guid Expected=default,
-        Guid Existing=default,string? RecoveryKey=null,Guid[]? Previous=null,string? Proof=null){
+        Guid Existing=default,string? RecoveryKey=null,Guid[]? Previous=null,string? Proof=null,bool Conflict=false){
         internal bool Allows(Guid expected,string? key)=>Active==Guid.Empty && Expected==expected &&
             expected!=Guid.Empty && RecoveryKey!=null && RecoveryKey==key;
         internal bool Preserved(Guid saved,IEnumerable<Guid> profiles){
@@ -138,9 +138,24 @@ internal static class LoginInspector {
                 rows.Count(r=>space==Field(r,"accountID") && address.Equals(Field(r,"email"),StringComparison.OrdinalIgnoreCase))!=1 ||
                 (damaged?!evidence.Placeholder:evidence.Identity?.Key!=expectedTarget))throw new InvalidDataException();
         }
+        bool conflict=false;
+        input.Position=0;
+        string liveHash=Convert.ToHexString(SHA256.HashData(input));
         if(verified && matches==1 && targetFound && (legacyActive || Saved(store,Guid.Empty,active))){
             if(!safe)throw new InvalidDataException();
-            return new Inspection(login,active,false,Proof:proof);
+            string dir=Path.Combine(store,"accounts",active.ToString("D"));
+            using var savedFile=Open(Path.Combine(dir,"auth.json"));
+            string savedHash=Convert.ToHexString(SHA256.HashData(savedFile));
+            if(liveHash!=savedHash){
+                string? common=null;
+                var path=Path.Combine(dir,".desk-common");
+                if(File.Exists(path)){
+                    using var file=Open(path);
+                    if(file.Length==64)common=Encoding.ASCII.GetString(new BinaryReader(file).ReadBytes(64));
+                }
+                conflict=common!=liveHash && common!=savedHash;
+            }
+            if(!conflict)return new Inspection(login,active,false,Proof:proof);
         }
         if(matches==1){
             var evidence=Evidence(store,existing);
@@ -150,8 +165,8 @@ internal static class LoginInspector {
         if(matches>1 || matches==0 && rows.Length>=100)safe=false;
         // Bind the explicit action to the exact list the user saw, including its active ID.
         string? key=safe?Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            "connect-current\n"+login.Key+"\n"+root.GetRawText()+"\n"+proof))):null;
-        return new Inspection(login,Guid.Empty,false,active,existing,key,ids.ToArray(),proof);
+            "connect-current\n"+login.Key+"\n"+liveHash+"\n"+root.GetRawText()+"\n"+proof))):null;
+        return new Inspection(login,Guid.Empty,false,active,existing,key,ids.ToArray(),proof,conflict);
     }
     internal sealed record EvidenceResult(string? Proof,Login? Identity,bool Placeholder){
         internal string? Ticket=>Proof==null?null:Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(Proof)));
@@ -204,7 +219,7 @@ internal static class LoginInspector {
             var label=Convert.ToBase64String(Encoding.UTF8.GetBytes(info.Identity.Email??"Вход Codex"));
             if(!info.Empty && info.Active==Guid.Empty){
                 if(info.Identity.Email==null)return 28;
-                Console.WriteLine($"mismatch {info.Expected:N} {info.RecoveryKey??"-"} {label} {info.Existing:N}");
+                Console.WriteLine($"{(info.Conflict?"conflict":"mismatch")} {info.Expected:N} {info.RecoveryKey??"-"} {label} {info.Existing:N}");
                 return 0;
             }
             Console.WriteLine($"identity {info.Active:N} {info.Identity.Key} {label}");

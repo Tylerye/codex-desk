@@ -149,19 +149,36 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
         var pinnedHandles = new List<SafeProcessHandle>();
         try
         {
+            string retry=DesktopProcessTree.RetryFolder(installation);
+            DesktopProcessTree.RequireExited(retry);
             if (processes.Count == 0) return;
-            // Keep handles to verified descendants as well. Waiting for the root alone
-            // do not guarantee its app-server children have exited before auth.json changes.
-            DesktopProcessTree.IncludeDescendants(processes, pinnedHandles);
+            // Validate the tree before asking any window to close. Keep all
+            // handles pinned until Desktop and its known helpers have exited.
+            int desktopCount=processes.Count;
+            var waitOnly=DesktopProcessTree.IncludeDescendants(processes, pinnedHandles);
+            DesktopProcessTree.TrackHelpers(retry,processes,waitOnly);
             cancellationToken.ThrowIfCancellationRequested();
+            var stopwatch = Stopwatch.StartNew();
+            bool requested=false;
+            foreach(var desktop in processes.Take(desktopCount)){
+                try{if(!desktop.HasExited)requested |= desktop.CloseMainWindow();}
+                catch(InvalidOperationException) when(desktop.HasExited){}
+            }
+            if(requested){
+                while(stopwatch.ElapsedMilliseconds<1500 && stopwatch.Elapsed<exitTimeout &&
+                    processes.Take(desktopCount).Any(p=>!p.HasExited))
+                    await Task.Delay(75,cancellationToken);
+                // A child may have appeared in response to the close request.
+                DesktopProcessTree.VerifyNoLateChildren(processes.Select(p=>p.Id).ToHashSet(),folder:retry);
+            }
             foreach (var process in processes)
             {
+                if(waitOnly.Contains(process.Id))continue;
                 cancellationToken.ThrowIfCancellationRequested();
                 try { if (!process.HasExited) process.Kill(); }
                 catch (InvalidOperationException) when (process.HasExited) { }
                 catch (System.ComponentModel.Win32Exception) when (process.HasExited) { }
             }
-            var stopwatch = Stopwatch.StartNew();
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -170,7 +187,8 @@ public sealed class DesktopController(Func<CancellationToken, Task<DesktopInstal
                 foreach (var process in remaining) process.Dispose();
                 if (count == 0 && processes.All(process => process.HasExited)) {
                     // Handles still pin the original IDs. Never kill a child first seen after shutdown.
-                    DesktopProcessTree.VerifyNoLateChildren(processes.Select(p=>p.Id).ToHashSet());
+                    DesktopProcessTree.VerifyNoLateChildren(processes.Select(p=>p.Id).ToHashSet(),folder:retry);
+                    DesktopProcessTree.RequireExited(retry);
                     return;
                 }
                 if (stopwatch.Elapsed > exitTimeout)

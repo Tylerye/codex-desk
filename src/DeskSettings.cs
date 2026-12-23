@@ -24,8 +24,56 @@ namespace HarnessPanel {
     public bool Valid(){return palette>=0 && palette<Art.Colors.GetLength(0) && font>=0 && font<4 && DeskSettings.Hex(primary) && DeskSettings.Hex(shine);}
     public Appearance Copy(){return (Appearance)MemberwiseClone();}
 }
+[DataContract] sealed class SavedTheme {
+    [DataMember(IsRequired=true)] public Appearance appearance;
+    [DataMember(IsRequired=true)] public Mark[] icons;
+    internal bool Valid(){
+        return appearance!=null && appearance.Valid() && icons!=null && icons.Length==2 && icons.All(i=>i!=null && i.Valid());
+    }
+    internal void Apply(DeskSettings settings){
+        settings.theme=appearance.Copy();
+        settings.marks=icons.Select(i=>i.Copy()).ToArray();
+    }
+}
+[DataContract] sealed class ThemeLibrary {
+    [DataMember(IsRequired=true)] public int version=1;
+    [DataMember(IsRequired=true)] public SavedTheme[] slots=new SavedTheme[5];
+    byte[] original;
+    string path;
+    internal bool unreadable;
+    internal static ThemeLibrary Load(string settingsPath){
+        if(settingsPath==null)return new ThemeLibrary();
+        try{
+            var path=Path.Combine(Path.GetDirectoryName(settingsPath),"themes-v1.json");
+            var bytes=DeskSettings.ReadBytes(path);
+            if(bytes==null)return new ThemeLibrary{path=path};
+            if(bytes.Length>32768)throw new IOException();
+            using(var data=new MemoryStream(bytes,false)){
+                var saved=(ThemeLibrary)new DataContractJsonSerializer(typeof(ThemeLibrary)).ReadObject(data);
+                if(saved==null || saved.version!=1 || saved.slots==null || saved.slots.Length!=5 ||
+                   saved.slots.Any(t=>t!=null && !t.Valid()))throw new IOException();
+                saved.original=bytes;saved.path=path;return saved;
+            }
+        }catch{return new ThemeLibrary{unreadable=true};}
+    }
+    internal bool Store(int index,DeskSettings settings){
+        if(unreadable || index<0 || index>=slots.Length)return false;
+        var next=new ThemeLibrary{slots=(SavedTheme[])slots.Clone()};
+        next.slots[index]=new SavedTheme{appearance=settings.theme.Copy(),icons=settings.marks.Select(i=>i.Copy()).ToArray()};
+        if(!next.slots[index].Valid())return false;
+        try{
+            if(path!=null)using(var data=new MemoryStream()){
+                new DataContractJsonSerializer(typeof(ThemeLibrary)).WriteObject(data,next);
+                var bytes=data.ToArray();
+                DeskSettings.Write(path,bytes,original);original=bytes;
+            }
+            slots=next.slots;return true;
+        }catch{return false;}
+    }
+}
 [DataContract] sealed class Selection {
     [DataMember] public string owner,chosen;
+    [DataMember(EmitDefaultValue=false)] public long fiveAlert,weekAlert;
     [DataMember] public List<string> folded=new List<string>();
     internal void Remember(string hash){
         folded.Remove(hash);folded.Add(hash);Trim();
@@ -52,7 +100,14 @@ namespace HarnessPanel {
     [DataMember] public bool pin,placed;
     // Opt-outs keep tray defaults consistent for pre-1.0.4 settings.
     [DataMember(EmitDefaultValue=false)] public bool minimizeToTaskbar,exitOnClose,showOnStartup,trayExplained;
+    [DataMember(EmitDefaultValue=false)] public bool notifyLimit,notifyTray;
     [DataMember(EmitDefaultValue=false)] public bool suggestProfile,preferSmaller;
+    // Missing view follows the original responsive layout. Explicit choices survive a narrow display.
+    [DataMember(EmitDefaultValue=false)] public bool? accountGrid;
+    [DataMember(EmitDefaultValue=false)] public bool groupPlans;
+    [DataMember(EmitDefaultValue=false)] public int accountOrder,pollMinutes;
+    internal int Order {get{return accountOrder>=0 && accountOrder<=3?accountOrder:0;}}
+    internal int Minutes {get{return pollMinutes==2 || pollMinutes==3 || pollMinutes==5?pollMinutes:1;}}
     [DataMember(EmitDefaultValue=false)] public int warningPercent;
     internal int Warning {get{return warningPercent==10 || warningPercent==20?warningPercent:5;}}
     [DataMember(EmitDefaultValue=false)] public bool checkUpdates;
@@ -99,41 +154,85 @@ namespace HarnessPanel {
         if(File.Exists(path) && ((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0 || new FileInfo(path).Length>1048576))
             throw new IOException();
     }
+    string originalPath;
+    byte[] original;
+    internal bool Unreadable {get;private set;}
+    internal static byte[] ReadBytes(string path){
+        Check(path);
+        try{
+            using(var input=File.OpenRead(path)){
+                if(input.Length>1048576)throw new IOException();
+                var bytes=new byte[(int)input.Length];
+                int offset=0;
+                while(offset<bytes.Length){
+                    int read=input.Read(bytes,offset,bytes.Length-offset);
+                    if(read==0)throw new EndOfStreamException();
+                    offset+=read;
+                }
+                return bytes;
+            }
+        }catch(FileNotFoundException){return null;}
+        catch(DirectoryNotFoundException){return null;}
+    }
     public static DeskSettings Load(string path){return ReadSettings(path,false);}
     internal static DeskSettings ReadSettings(string path,bool migrate){
-        if(path!=null)try{
-            Check(path);
+        if(path==null)return new DeskSettings();
+        try{
+            byte[] bytes=ReadBytes(path);
             string name=Path.GetFileName(path);
-            if((name=="desk-v2.json" || name=="demo-v2.json") && !File.Exists(path)){
-                string legacy=Path.Combine(Path.GetDirectoryName(path),name.Replace("-v2","-v1"));
-                Check(legacy);
-                if(File.Exists(legacy)){
-                    // Read-only tools must never migrate a live installation.
-                    if(migrate)File.Copy(legacy,path,false);
-                    else return Load(legacy);
-                }
+            bool legacy=false;
+            if(bytes==null && (name=="desk-v2.json" || name=="demo-v2.json")){
+                bytes=ReadBytes(Path.Combine(Path.GetDirectoryName(path),name.Replace("-v2","-v1")));
+                legacy=bytes!=null;
             }
-            using(var f=File.OpenRead(path)){
+            if(bytes==null)return new DeskSettings();
+            using(var f=new MemoryStream(bytes,false)){
                 var obj=(DeskSettings)new DataContractJsonSerializer(typeof(DeskSettings)).ReadObject(f);
                 if(obj!=null && obj.selections!=null)foreach(var item in obj.selections)if(item!=null)item.Trim();
-                if(obj!=null && obj.Valid())return obj;
+                if(obj!=null && obj.Valid()){
+                    if(legacy && migrate)Write(path,bytes,null);
+                    obj.original=legacy&&!migrate?null:bytes;
+                    obj.originalPath=path;
+                    return obj;
+                }
             }
         }catch{}
-        return new DeskSettings();
+        // A failed read is never permission to replace settings with defaults.
+        return new DeskSettings{Unreadable=true};
+    }
+    internal static void Write(string path,byte[] bytes,byte[] expected){
+        Check(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        bool owned=false;
+        try{
+            using(var f=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                owned=true;
+                f.Write(bytes,0,bytes.Length);f.Flush(true);
+            }
+            if(expected==null)File.Move(temp,path);
+            else{
+                string backup=path+".bak";Check(backup);
+                byte[] live=ReadBytes(path);
+                if(live==null || !live.SequenceEqual(expected))throw new IOException();
+                File.Replace(temp,path,backup);
+            }
+            owned=false;
+        }finally{if(owned)try{File.Delete(temp);}catch(IOException){}}
     }
     public bool Save(string path){
         if(path==null)return true;
+        if(Unreadable)return false;
         try{
             if(selections!=null)foreach(var item in selections)if(item!=null)item.Trim();
             if(!Valid())return false;
-            Check(path);
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-            using(var f=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+            using(var f=new MemoryStream()){
                 new DataContractJsonSerializer(typeof(DeskSettings)).WriteObject(f,this);
-                f.Flush(true);
+                var bytes=f.ToArray();
+                if(bytes.Length>1048576)return false;
+                Write(path,bytes,path==originalPath?original:null);
+                originalPath=path;original=bytes;
             }
-            if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
             return true;
         }catch{return false;}
     }

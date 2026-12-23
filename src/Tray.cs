@@ -37,11 +37,12 @@ partial class Pulse {
                 if(inTray || !IsVisible || WindowState==WindowState.Minimized)RestoreDesk();
                 else HideDesk();
             };
+            tray.BalloonTipClicked+=(o,e)=>RestoreDesk();
             tray.MouseMove+=(o,e)=>UpdateTray();
             UpdateTray();tray.Visible=true;
         }catch{
             DisposeTray();
-            state.notice="Трей недоступен. Окно останется на панели задач";
+            state.notice="Трей недоступен — окно останется на панели задач";
         }
     }
     void DisposeTray(){
@@ -52,12 +53,12 @@ partial class Pulse {
     internal string TrayText(DateTime now){
         var s=state.identity.Connected?state.Current:null;
         if(s==null || s.id!=state.identity.active)return "Codex Desk";
-        string text=(demo?"Desk Демо  ":"Codex Desk  ")+(s.plan??"Текущий");
+        string text=(demo?"Desk Демо  ":"Codex Desk  ")+(s.DisplayPlan??"Текущий");
         foreach(bool weekly in new[]{false,true}){
             DateTime? at,reset;
             var value=QuotaTotals.Reading(s,state.data,weekly,now,state.refreshFloor,out at,out reset);
             if(value.HasValue)
-                text+=(weekly?"  7 д ":"  5 ч ")+value.Value.ToString("0.#",Art.Ru)+"%";
+                text+=(weekly?(s.Monthly?"  Мес ":"  7 д "):"  5 ч ")+value.Value.ToString("0.#",Art.Ru)+"%";
         }
         return text.Length<=63?text:text.Substring(0,63);
     }
@@ -92,6 +93,22 @@ partial class Pulse {
         bool nav=TrayNavigation,idle=nav && state.working==Operation.None && state.identity.Connected;
         MenuAction(items,TrayText(DateTime.UtcNow),null,false);
         MenuAction(items,demo?"Открыть демо":"Открыть Codex Desk",RestoreDesk,true);
+        if(tour){
+            var scenarios=MenuAction(items,"Сценарии демо",null,nav && !state.Locked);
+            foreach(var example in new[]{new[]{"one","1 профиль"},new[]{"many","24 профиля"},new[]{"capacity","100 профилей"},
+                new[]{"tour","Низкий лимит"},new[]{"loggedout","Выход из Codex"},
+                new[]{"saved","Разные аккаунты"},new[]{"conflict","Разные версии входа"},new[]{"failed","Сбой обновления"},new[]{"first-failure","Сбой при запуске"}}){
+                string mode=example[0];
+                MenuAction(scenarios.DropDownItems,example[1],()=>{
+                    if(!TrayNavigation || state.working!=Operation.None)return;
+                    RestoreDesk();hiddenOwner=Guid.Empty;
+                    bool advice=settings.suggestProfile;
+                    Scenario(mode);settings.suggestProfile=advice;
+                    Draw();UpdateTray();
+                    if(mode=="tour")ShowLimitAlert();
+                },true);
+            }
+        }
         var list=MenuAction(items,"Сменить аккаунт",null,idle && state.profiles.slots.Length>1);
         if(idle)foreach(var entry in state.profiles.slots){
             var slot=entry;
@@ -124,6 +141,36 @@ partial class Pulse {
             exitRequested=true;Dispatcher.BeginInvoke(new Action(Close));
         },!installing);
     }
+    void Balloon(string title,string body){
+        if(tray==null || snapshotMode || closed || exitRequested)return;
+        try{tray.ShowBalloonTip(4500,(demo?"Демо — ":"")+title,body,Forms.ToolTipIcon.Info);}
+        catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+    }
+    // Only an actual successful reading can trigger an alert. Never expose identity on the lock screen.
+    internal static string LowLimit(Slot s,Guid active,DeskSettings prefs,DateTime now,DateTime floor){
+        if(!prefs.notifyLimit || s==null || !s.active || s.id==Guid.Empty || s.id!=active ||
+           s.invalid || s.pollFailed || s.stale || s.measured<floor || !QuotaAdvice.Fresh(s.measured,now))return null;
+        var memory=prefs.For(active);
+        var lines=new System.Collections.Generic.List<string>();
+        if(!s.SingleWindow && s.five<=prefs.Warning && QuotaAdvice.Live(s.five,s.fiveReset,now)){
+            long reset=s.fiveReset.Value.ToUniversalTime().Ticks;
+            if(memory.fiveAlert!=reset){memory.fiveAlert=reset;lines.Add("На 5 часов осталось "+s.five+"%");}
+        }
+        if(s.LongValue<=prefs.Warning && QuotaAdvice.Live(s.LongValue,s.LongReset,now)){
+            long reset=s.LongReset.Value.ToUniversalTime().Ticks;
+            if(memory.weekAlert!=reset){memory.weekAlert=reset;lines.Add((s.Monthly?"На месяц осталось ":"На неделю осталось ")+s.LongValue+"%");}
+        }
+        return lines.Count==0?null:String.Join("\n",lines);
+    }
+    void ShowLimitAlert(Profiles readings=null){
+        readings=readings??state.profiles;
+        if(tray==null || snapshotMode || closed || closing || exitRequested || !state.identity.Connected ||
+            (demo && !tour) || readings.slots.Count(x=>x.active)!=1)return;
+        string message=LowLimit(readings.slots.First(x=>x.active),state.identity.active,settings,DateTime.UtcNow,state.refreshFloor);
+        if(message==null)return;
+        SaveSoon();
+        Balloon("Лимит Codex на исходе",message);
+    }
     void HideDesk(){
         if(closed || tray==null || inTray || installing || exitRequested)return;
         if(changingKeys)return;
@@ -132,11 +179,8 @@ partial class Pulse {
         inTray=true;
         DismissPicker(false);refresh.Stop();if(voiceTimer!=null)voiceTimer.Stop();StopMotion();
         UpdateTray();Hide();
-        if((!demo || tour) && !settings.trayExplained){
-            settings.trayExplained=true;SaveSoon();
-            tray.ShowBalloonTip(4500,tour?"Демо свернуто в трей":"Codex Desk работает в трее",
-                "Нажми на значок, чтобы открыть окно. Для выхода нажми правой кнопкой и выбери «Выйти».",Forms.ToolTipIcon.Info);
-        }
+        if(!startHidden && settings.notifyTray && (!demo || tour))
+            Balloon("Codex Desk в трее","Клик по значку вернет окно\nПравый клик откроет меню");
     }
     internal void RestoreDesk(){
         if(closed || exitRequested)return;

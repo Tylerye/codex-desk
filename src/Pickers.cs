@@ -29,6 +29,11 @@ partial class Pulse {
         Button origin;
         if(focus && keyboardMode && controls.TryGetValue(pickerOrigin,out origin) && IsActive)origin.Focus();
         pickerOrigin=null;
+        if(sortLayoutPending){
+            sortLayoutPending=false;
+            if(!closed && !inTray && state.page==Screen.Accounts && state.identity.Connected)
+                Draw(focus?"sort":null);
+        }
     }
     void ShowPicker(string origin,FrameworkElement content,double width,FrameworkElement initial,bool centered){
         DismissPicker(false);

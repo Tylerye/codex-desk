@@ -9,16 +9,16 @@ sealed class QuotaTotals {
     // Only the active profile snapshot can supplement a window in its own cache.
     internal static double? Reading(Slot slot,Snapshot active,bool weekly,DateTime now,DateTime floor,
         out DateTime? at,out DateTime? reset){
-        double? value=weekly?slot.week:slot.five;
-        reset=weekly?slot.weekReset:slot.fiveReset;
+        double? value=weekly?slot.LongValue:slot.five;
+        reset=weekly?slot.LongReset:slot.fiveReset;
         at=slot.stale?null:slot.measured;
-        if(slot.pollFailed || slot.invalid)return null;
+        if(slot.pollFailed || slot.invalid || (!weekly && slot.SingleWindow))return null;
         if(slot.active && active!=null && active.quota!=null){
             var q=active.quota;
-            var recent=weekly?q.week:q.five;
-            var measured=active.Measured(weekly);
+            var recent=weekly?(slot.Monthly?q.month:q.week):q.five;
+            var measured=slot.Monthly?active.MonthMeasured:active.Measured(weekly);
             if(recent.HasValue && (!at.HasValue || measured>=at) && measured<=now){
-                value=recent;reset=weekly?q.weekReset:q.fiveReset;at=measured;
+                value=recent;reset=weekly?(slot.Monthly?q.monthReset:q.weekReset):q.fiveReset;at=measured;
             }
         }
         return at>=floor && QuotaAdvice.Fresh(at,now) && QuotaAdvice.Live(value,reset,now)?value:null;
@@ -35,8 +35,8 @@ sealed class QuotaTotals {
         }
     }
     internal sealed class Group {
-        internal Window five=new Window(),week=new Window();
-        internal int profiles;
+        internal Window five=new Window(),week=new Window(),month=new Window();
+        internal int profiles,total;
     }
     internal readonly SortedDictionary<string,Group> plans=new SortedDictionary<string,Group>();
     internal int included,stale,missing,unknown;
@@ -46,6 +46,11 @@ sealed class QuotaTotals {
         foreach(var entries in slots.GroupBy(x=>x.id)){
             var s=entries.First();
             if(s.invalid || s.id==Guid.Empty || entries.Count()!=1){result.missing++;continue;}
+            Group g=null;
+            if(!String.IsNullOrWhiteSpace(s.plan)){
+                if(!result.plans.TryGetValue(s.DisplayPlan,out g))result.plans[s.DisplayPlan]=g=new Group();
+                g.total++;
+            }
             DateTime? at5,at7,reset5,reset7;
             var five=Reading(s,active,false,now,floor,out at5,out reset5);
             var week=Reading(s,active,true,now,floor,out at7,out reset7);
@@ -54,12 +59,10 @@ sealed class QuotaTotals {
                 else result.missing++;
                 continue;
             }
-            if(String.IsNullOrWhiteSpace(s.plan)){result.unknown++;continue;}
-            Group g;
-            if(!result.plans.TryGetValue(s.plan,out g))g=new Group();
+            if(g==null){result.unknown++;continue;}
             g.five.Include(five,reset5);
-            g.week.Include(week,reset7);
-            result.plans[s.plan]=g;g.profiles++;result.included++;
+            (s.Monthly?g.month:g.week).Include(week,reset7);
+            g.profiles++;result.included++;
             var first=!five.HasValue?at7:!week.HasValue || at5<at7?at5:at7;
             if(!result.oldest.HasValue || first<result.oldest)result.oldest=first;
         }
@@ -78,15 +81,20 @@ partial class Pulse {
         return age.TotalSeconds<60?"Обновлено только что":age.TotalMinutes<60?
             "Обновлено "+(int)age.TotalMinutes+" мин назад":"Обновлено в "+at.ToLocalTime().ToString("HH:mm");
     }
-    FrameworkElement TotalBar(string name,QuotaTotals.Window w){
+    internal static string Allowance(QuotaTotals.Window w){
+        if(w.count==0)return "Нет замеров";
+        return (w.sum/100d).ToString("0.##",Art.Ru)+" из "+w.count+" ("+
+            (w.sum/w.count).ToString("0",Art.Ru)+"%)";
+    }
+    FrameworkElement TotalBar(string name,QuotaTotals.Window w,int total){
         var label=Columns(-1,0);
         Put(label,Txt(name,compact?12:13,art.tone,500));
-        Put(label,Txt(w.sum.ToString("0.#",Art.Ru)+"%",compact?16:18,null,600),1);
-        var reset=Txt(Art.ResetLabel(w.next,DateTime.Now),compact?11.5:12,art.tone,400,true);
-        string amount=(w.sum/100d).ToString("0.##",Art.Ru)+" из "+w.count;
-        var bar=Stack(label,Space(art.Meter(w.sum/(100*w.count)),0,6,0,6),
-            w.count>1?Space(Txt(amount,12.5,null,500),0,0,0,2):null,reset);
-        Hint(bar,amount+" полных лимитов. "+Art.ResetLabel(w.next,DateTime.Now));
+        if(w.count<total)Put(label,Txt(w.count+"/"+total,11.5,art.tone,500),1);
+        var amount=Txt(Allowance(w),compact?13:15,null,600,true);
+        var bar=Stack(label,Space(amount,0,2),Space(art.Meter(w.sum/(100*w.count)),0,6,0,5),
+            ResetText(w.next,compact?11.5:12));
+        Hint(bar,"Учтено "+w.count+" из "+total+" — "+name+"\nБлижайший сброс: "+
+            w.next.Value.ToLocalTime().ToString("d MMMM yyyy, HH:mm",Art.Ru));
         return bar;
     }
     FrameworkElement Totals(){
@@ -94,9 +102,9 @@ partial class Pulse {
         var slots=state.profiles.slots;
         var totals=QuotaTotals.Compute(slots,now,state.refreshFloor,state.data);
         var header=Columns(-1,0);
-        bool busy=state.working==Operation.Refresh;
+        bool busy=state.QuotasPending;
         var info=Stack(Txt("Учтено профилей: "+totals.included+" из "+slots.Length,compact?13:14,null,600,true));
-        string status=busy?"Обновляю лимиты…":totals.oldest.HasValue?UpdatedAt(totals.oldest.Value,now):null;
+        string status=busy?"Обновляю лимиты":totals.oldest.HasValue?UpdatedAt(totals.oldest.Value,now):null;
         if(status!=null)info.Children.Add(Space(Txt(status,12.5,art.tone),0,2));
         if(!busy && totals.oldest.HasValue)Hint(info,"Время самого раннего замера в сводке");
         Put(header,info);
@@ -105,28 +113,31 @@ partial class Pulse {
         update.Opacity=busy?.55:1;
         var box=Stack(Space(header,2,4,1,3));
         var notes=new List<string>();
-        if(totals.stale>0)notes.Add("Устаревшие данные: "+totals.stale);
-        if(totals.missing>0)notes.Add("Нет данных: "+totals.missing);
+        if(totals.stale>0)notes.Add("Без свежего замера: "+totals.stale);
+        if(totals.missing>0)notes.Add((busy?"Ждем замер: ":"Нет данных: ")+totals.missing);
         if(totals.unknown>0)notes.Add("Тариф неизвестен: "+totals.unknown);
         if(!busy && quotaProblem!=null)notes.Add(quotaProblem);
         if(notes.Count>0)box.Children.Add(Space(Txt(String.Join("\n",notes),12.5,art.tone,400,true),2,3,0,3));
-        string primary=state.Current==null?null:state.Current.plan;
+        string primary=state.Current==null?null:state.Current.DisplayPlan;
         foreach(var entry in totals.plans.OrderByDescending(x=>x.Key==primary).ThenByDescending(x=>x.Value.profiles)){
             var g=entry.Value;
             bool both=g.five.count>0 && g.week.count>0;
             var bars=both?Columns(-1,22,-1):Columns(-1);
-            if(g.five.count>0)Put(bars,TotalBar("5 часов",g.five));
-            if(g.week.count>0)Put(bars,TotalBar("Неделя",g.week),both?2:0);
+            if(g.five.count>0)Put(bars,TotalBar("5 часов",g.five,g.total));
+            if(g.week.count>0)Put(bars,TotalBar("Неделя",g.week,g.total),both?2:0);
             var title=Columns(-1,0);
             Put(title,Line(Txt(entry.Key,16,null,600),
                 Space(new Border{Background=art.active,CornerRadius=new CornerRadius(8),Padding=new Thickness(8,3,8,3),
-                    Child=Txt(ProfileCount(g.profiles),12.5,art.accent,600)},9)));
-            var group=Stack(title,Space(bars,0,8));
+                    Child=Txt(g.profiles==g.total?ProfileCount(g.total):"Учтено "+g.profiles+" из "+g.total,12.5,art.accent,600)},9)));
+            var group=Stack(title);
+            if(g.profiles==0)group.Children.Add(Space(Txt("Нет свежих замеров",12.5,art.tone),0,8));
+            if(g.five.count+g.week.count>0)group.Children.Add(Space(bars,0,8));
+            if(g.month.count>0)group.Children.Add(Space(TotalBar("Месяц",g.month,g.total),0,8));
             var card=Glass(group,16,13);
             card.BorderBrush=art.B(art.edge);
             box.Children.Add(Space(card,0,8));
         }
-        if(totals.included>0)box.Children.Add(Space(Txt("100% — полный лимит одного профиля",12,art.tone,400,true),3,8));
+        if(totals.included>0)box.Children.Add(Space(Txt("Процент — средний остаток по тарифу\nПод шкалой — время до ближайшего сброса",12,art.tone,400,true),3,8));
         return box;
     }
 }

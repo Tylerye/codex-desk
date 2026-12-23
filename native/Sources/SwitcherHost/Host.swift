@@ -125,6 +125,8 @@ private final class Host {
             let bytes = try encoder.encode(model.snapshot)
             guard var state = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return }
             state["pollID"] = model.pollID.uuidString
+            state["polling"] = model.polling
+            state["pendingCleanup"] = model.pendingCleanup
             send(["kind": "snapshot", "state": state])
         } catch { send(["kind": "protocolError", "error": "Could not encode account state."]) }
     }
@@ -135,12 +137,18 @@ private final class Host {
         try? FileHandle.standardOutput.write(contentsOf: bytes)
     }
 
-    func shutdown() {
+    func shutdown() async {
         controller?.cancelAddingAccount()
         controller?.stopBackgroundUsageRefresh()
         for task in commands.values { task.cancel() }
         for continuation in pending.values { continuation.resume(throwing: CancellationError()) }
         pending.removeAll()
+        // The input pipe may close while account/read is in flight. Leave a
+        // recoverable receipt on disk if cancellation cannot finish in time.
+        let until = ContinuousClock.now + .seconds(3)
+        while controller?.isAddingAccount == true && ContinuousClock.now < until {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
     }
 }
 
@@ -153,13 +161,13 @@ private enum HostError: LocalizedError {
 struct SwitcherHost {
     static func main() async {
         if CommandLine.arguments.dropFirst().elementsEqual(["--desk-protocol"]) {
-            print("desk-host-104.3")
+            print("desk-host-110.2")
             return
         }
         let host = Host()
         await Task.detached {
             while let line = readLine() { await host.accept(line) }
         }.value
-        host.shutdown()
+        await host.shutdown()
     }
 }

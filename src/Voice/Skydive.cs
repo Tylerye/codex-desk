@@ -84,8 +84,8 @@ namespace HarnessPanel {
         static bool Fresh(long age,bool revealed=false){return age>=0&&age<=(revealed?900:450);}
         const int Expand=16, Composer=17;
         static int RevealFor(string name){
-            if(name=="Expand voice input")return Expand;
-            if(name=="Control computer")return Composer;
+            if(name=="Expand voice input" || name=="Развернуть голосовой ввод")return Expand;
+            if(name=="Control computer" || name=="Управлять компьютером")return Composer;
             return 0;
         }
         // Never turn a toggle into a new voice session if the task ends during expansion.
@@ -267,6 +267,8 @@ namespace HarnessPanel {
             ActionFor("Mute microphone")!=12||ActionFor("Unmute microphone")!=13||
             ActionFor("Stop")!=0||ActionFor("Send")!=0||ActionFor("Speak to Skydive")!=5||
             SameSession(2,3)||SameSession(0,0)||!SameSession(3,3))return 2;
+         if(RevealFor("Развернуть голосовой ввод")!=Expand || RevealFor("Управлять компьютером")!=Composer ||
+            RevealFor("Try for free")!=0 || RevealFor("Управлять компьютером сейчас")!=0)return 6;
          if(!PanelTests()||!Accept(false,100,true,true)||Accept(true,100,true,true)||Accept(false,100,false,true)||
             Accept(false,100,true,false)||Accept(false,900,true,true)||!Speak("Speak to Skydive")||
             ActionFor("Speak to Skydive (Ctrl+D)")!=5 || ActionFor("Поговорить со Skydive (Ctrl+В)")!=5 ||

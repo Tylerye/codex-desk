@@ -7,6 +7,7 @@ using System.Windows.Threading;
 
 namespace HarnessPanel {
 partial class Pulse {
+    internal bool SurfaceReady {get{return root.Clip!=null && root.Clip.Bounds==new Rect(root.RenderSize);}}
     internal void ExercisePlacement(){
         placement=new WindowPlacement(this,new DeskSettings());
         HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(WindowMessage);
@@ -22,6 +23,9 @@ static partial class Tests {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
     sealed class TransitionTrace {
+        internal Pulse panel;
+        internal bool staleClip;
+        internal double openingOffset;
         internal int moves;
         internal int sizes;
         internal int changes;
@@ -31,6 +35,10 @@ static partial class Tests {
             moves=sizes=changes=0;trace="";GetWindowRect(hwnd,out previous);
         }
         internal IntPtr Observe(IntPtr hwnd,int msg,IntPtr w,IntPtr l,ref bool handled){
+            if(msg==0x0046 && panel!=null){
+                if(!panel.SurfaceReady)staleClip=true;
+                if(panel.accountScroll!=null)openingOffset=panel.accountScroll.VerticalOffset;
+            }
             if(msg==0x0047){
                 WindowBox next;
                 if(GetWindowRect(hwnd,out next)){
@@ -91,12 +99,16 @@ static partial class Tests {
             w.Scenario("done");w.CheckPlacement();
             Check(SetWindowPos(hwnd,IntPtr.Zero,area.Right-445,area.Top+15,414,455,0x14),"anchor at right");
             w.CheckPlacement();await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            probe.panel=w;probe.staleClip=false;
             probe.Begin(hwnd);w.Click("accounts");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(!probe.staleClip,"new surface ready before opening accounts");
             Program.Report("Open accounts = {0}, resizes={1}, moves={2}, steps={3}",probe.changes,probe.sizes,probe.moves,probe.trace);
             Check(probe.changes==1 && probe.sizes==1,"one window change when opening list");
             w.Click("back");w.Click("limits:1");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             probe.Begin(hwnd);w.Click("accounts");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Check(probe.changes==1 && probe.sizes==1,"single resize from totals to accounts");
+            Check(!probe.staleClip,"no stale clip on return or totals transition");
+            probe.panel=null;
             Program.Report("Totals to accounts: {0} window change(s), {1}",probe.changes,probe.trace);
             probe.Begin(hwnd);w.Click("manage");w.Click("manage");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Check(probe.changes==0,"stay fixed in management");
@@ -110,7 +122,10 @@ static partial class Tests {
             Program.Report("Confirm = {0}, steps={1}",probe.changes,probe.trace);
             Check(probe.changes==1 && probe.sizes==1,"one window change when confirm");
             Check(Math.Abs((list.left+list.right)-(dialog.left+dialog.right))<=2 && Math.Abs((list.top+list.bottom)-(dialog.top+dialog.bottom))<=2,"dialog centered");
+            probe.panel=w;probe.openingOffset=-1;
             probe.Begin(hwnd);w.Click("cancel");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(probe.openingOffset>0 && Math.Abs(probe.openingOffset-w.accountScroll.VerticalOffset)<1,"list position ready on first resize");
+            probe.panel=null;
             Program.Report("Cancel = {0}, steps={1}",probe.changes,probe.trace);
             Check(probe.changes==1 && probe.sizes==1,"one window change when cancel");
             Check(Math.Abs(w.Bounds(last).Top-before)<2,"monitor cancel position");
@@ -125,6 +140,16 @@ static partial class Tests {
             w.WindowState=WindowState.Minimized;await Task.Delay(80);
             w.WindowState=WindowState.Normal;await Task.Delay(120);
             w.CheckPlacement();Check(Math.Abs(w.Bounds(last).Top-before)<2,"monitor restore position");
+            for(int i=0;i<3;i++){
+                w.Click("manage");
+                var slots=w.state.profiles.slots;
+                var target=slots[1];
+                w.Click("slot:"+target.id);probe.Begin(hwnd);w.Click("confirm");await w.current;
+                Check(probe.changes==1,"demo removal goes straight to list");
+                Check(w.state.profiles.slots.Length==slots.Length-1 && w.Control("back").IsEnabled,"immediate back after delete");
+                w.Click("back");Check(w.state.page==Screen.Home,"first back click works");
+                w.Click("accounts");
+            }
             Program.Report("Screen {0}, DPI {1}, five pages, switch and restore OK",index,GetDpiForWindow(hwnd));
         }
         Check(index>0,"display available");

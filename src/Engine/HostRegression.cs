@@ -99,6 +99,33 @@ internal static class HostRegression {
         }
         var foreign=Broken(original,"account_id","third");
         var renewed=Broken(original,"access_token","renewed");
+        // Recovery must bind both versions. Changing either side invalidates the decision.
+        var mark=Path.Combine(Path.GetDirectoryName(savedFirst)!,".desk-common");
+        var markBytes=File.ReadAllBytes(mark);
+        var desktopChange=Broken(original,"access_token","desktop");
+        File.WriteAllBytes(savedFirst,renewed);
+        using(var input=LoginInspector.Open(live)){
+            if(LoginInspector.Inspect(input,store,false).Active!=first)return 150;
+        }
+        File.Delete(mark);
+        string? approvedKey;
+        using(var input=LoginInspector.Open(live)){
+            var conflict=LoginInspector.Inspect(input,store,false);
+            if(!conflict.Conflict || conflict.Existing!=first || conflict.RecoveryKey==null)return 151;
+            approvedKey=conflict.RecoveryKey;
+        }
+        File.WriteAllBytes(mark,markBytes);
+        File.WriteAllBytes(live,desktopChange);
+        using(var input=LoginInspector.Open(live)){
+            var conflict=LoginInspector.Inspect(input,store,false);
+            if(!conflict.Conflict || conflict.Allows(first,approvedKey))return 152;
+            await using var restored=new CoreClient(host,store,home);
+            await restored.InitializeAsync(true,conflict.Proof);
+            if(!restored.State.ActiveIdentityConfirmed || !File.ReadAllBytes(savedFirst).SequenceEqual(desktopChange))return 153;
+        }
+        File.WriteAllBytes(savedFirst,original);
+        File.WriteAllBytes(live,original);
+        File.WriteAllBytes(mark,markBytes);
         var listBytes=File.ReadAllBytes(registry);
         foreach(var replacement in new[]{foreign,renewed}){
             await using(var core=new CoreClient(host,store,home)){
@@ -280,18 +307,38 @@ internal static class HostRegression {
                 }
             }finally{Guard.Confirmed=false;Guard.Fixture=false;}
         }
-        var cache=Path.Combine(store,"usage-cache.json");
+        var cache=Path.Combine(store,"usage-cache-v2.json");
         var poll=Guid.NewGuid();
         var oldPoll=Guid.NewGuid();
         var stamp=DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         void Cache(Guid tag)=>File.WriteAllBytes(cache,JsonSerializer.SerializeToUtf8Bytes(new {entries=new[]{
-            new {profileID=first,pollID=tag,fetchedAt=stamp,usage=new {}},
-            new {profileID=second,pollID=oldPoll,fetchedAt=stamp,usage=new {}}
+            new {profileID=first,pollID=tag,fetchedAt=stamp,usage=new {remainingPercent=45,resetsAt=stamp.AddHours(2)}},
+            new {profileID=second,pollID=oldPoll,fetchedAt=stamp,usage=new {remainingPercent=45,resetsAt=stamp.AddHours(2)}}
         }}));
         Cache(oldPoll);
         if(Bridge.CachedFor(poll,store).Count!=0)return 109;
         Cache(poll);
         if(!Bridge.CachedFor(poll,store).SetEquals([first]) || Bridge.CachedFor(Guid.NewGuid(),store).Count!=0)return 110;
+        var sample=new {profileID=first,pollID=poll,fetchedAt=stamp,usage=new {remainingPercent=45,resetsAt=stamp.AddHours(2)}};
+        var broken=new {profileID=second,pollID=poll,fetchedAt="broken",usage=sample.usage};
+        File.WriteAllBytes(cache,JsonSerializer.SerializeToUtf8Bytes(new {entries=new object[]{sample,broken}}));
+        if(!Bridge.CachedFor(poll,store).SetEquals([first]))return 151;
+        File.WriteAllBytes(cache,JsonSerializer.SerializeToUtf8Bytes(new {entries=new object[]{sample,broken with {profileID=first}}}));
+        if(Bridge.CachedFor(poll,store).Count!=0)return 152;
+        File.WriteAllBytes(cache,JsonSerializer.SerializeToUtf8Bytes(new {entries=new[]{sample,sample}}));
+        if(Bridge.CachedFor(poll,store).Count!=0)return 141;
+        File.WriteAllBytes(cache,JsonSerializer.SerializeToUtf8Bytes(new {entries=new[]{sample with {usage=new {remainingPercent=120,resetsAt=stamp.AddHours(2)}}}}));
+        if(Bridge.CachedFor(poll,store).Count!=0)return 142;
+        var both=new {remainingPercent=37,resetsAt=stamp.AddDays(1),monthDays=30,
+            monthRemainingPercent=77,monthResetsAt=stamp.AddDays(25)};
+        File.WriteAllBytes(cache,JsonSerializer.SerializeToUtf8Bytes(new {entries=new object[]{
+            new {profileID=first,pollID=poll,fetchedAt=stamp,usage=both},
+            new {profileID=second,pollID=poll,fetchedAt=stamp,usage=sample.usage}
+        }}));
+        var periods=new Dictionary<Guid,string?>{{first,"Free"},{second,"Free"}};
+        if(!Bridge.CachedFor(poll,store,periods).SetEquals([first]))return 155;
+        periods[second]="Pro";
+        if(!Bridge.CachedFor(poll,store,periods).SetEquals([first,second]))return 156;
         Cache(oldPoll);
         if(Bridge.CachedFor(poll,store).Count!=0)return 111;
         File.WriteAllBytes(cache,JsonSerializer.SerializeToUtf8Bytes(new {entries=new[]{
@@ -306,13 +353,33 @@ internal static class HostRegression {
         using(var doc=JsonDocument.Parse(File.ReadAllBytes(cache))){
             if(doc.RootElement.GetProperty("entries").GetArrayLength()!=1)return 91;
         }
-        var extraPath=Path.Combine(Path.GetDirectoryName(other)!,"busy.tmp");
-        using(var held=new FileStream(extraPath,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+        var folder=Path.GetDirectoryName(other)!;
+        var nested=Directory.CreateDirectory(Path.Combine(folder,"nested")).FullName;
+        var locks=new[]{Path.Combine(folder,"0000.tmp"),Path.Combine(folder,"zzzz.tmp"),Path.Combine(nested,"z.tmp")};
+        foreach(var item in locks)File.WriteAllText(item,"fixture "+Path.GetFileName(item));
+        string Tree()=>String.Join(";",Directory.GetFiles(folder,"*",SearchOption.AllDirectories).OrderBy(p=>p)
+            .Select(p=>Path.GetRelativePath(folder,p)+":"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(p)))));
+        var tree=Tree();
+        var beforeRemoval=File.ReadAllBytes(registry);
+        foreach(var blocked in locks.Append(other)){
             await using var core=new CoreClient(host,store,home);
             await core.InitializeAsync();
-            await core.RemoveAsync(second,false,LoginInspector.Evidence(store,second).Proof);
-            if(core.State.Error==null || !File.Exists(other) || !LoginInspector.Saved(store,first,second))return 112;
+            var proof=LoginInspector.Evidence(store,second).Proof;
+            using(var held=new FileStream(blocked,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                await core.RemoveAsync(second,false,proof);
+                if(core.State.Error==null)return 112;
+            }
+            if(Tree()!=tree || !File.ReadAllBytes(registry).SequenceEqual(beforeRemoval))return 143;
         }
+        // Interrupted after staging but before commit: the next open must restore the complete tree.
+        var stage=Path.Combine(store,"accounts",".desk-remove-"+second.ToString("D").ToUpperInvariant());
+        File.WriteAllText(stage+".proof",LoginInspector.Evidence(store,second).Proof);
+        Directory.Move(folder,stage);
+        await using(var core=new CoreClient(host,store,home)){
+            await core.InitializeAsync();
+            if(Directory.Exists(stage) || Tree()!=tree || !LoginInspector.Saved(store,first,second))return 144;
+        }
+        if(File.Exists(stage+".proof"))return 145;
         var two=File.ReadAllBytes(registry);
         var oldCache=File.ReadAllBytes(cache);
         foreach(bool missing in new[]{true,false}){
@@ -331,13 +398,27 @@ internal static class HostRegression {
             File.WriteAllBytes(registry,two);
             File.WriteAllBytes(cache,oldCache);
         }
+        var future=JsonSerializer.SerializeToUtf8Bytes(new {schema=2,entries=new[]{sample}});
+        File.WriteAllBytes(cache,future);
+        await using(var blockedCache=new CoreClient(host,store,home)){
+            await blockedCache.InitializeAsync();
+            await blockedCache.RemoveAsync(second,false,LoginInspector.Evidence(store,second).Proof);
+            if(blockedCache.State.Error!="Quota cache unavailable." || !File.ReadAllBytes(cache).SequenceEqual(future) ||
+               !File.ReadAllBytes(registry).SequenceEqual(two) || !File.Exists(other))return 153;
+        }
+        var partial=JsonSerializer.SerializeToUtf8Bytes(new {entries=new object[]{
+            new {profileID=first,fetchedAt="2026-01-01T00:00:00Z",usage=new {remainingPercent=45,resetsAt="2026-01-02T00:00:00Z"}},broken
+        }});
+        File.WriteAllBytes(cache,partial);
         await using(var retry=new CoreClient(host,store,home)){
             await retry.InitializeAsync().WaitAsync(TimeSpan.FromSeconds(15));
             await retry.RemoveAsync(second,false,LoginInspector.Evidence(store,second).Proof).WaitAsync(TimeSpan.FromSeconds(15));
             if(retry.State.Accounts.Length!=1 || File.Exists(other))return 92;
         }
         using(var doc=JsonDocument.Parse(File.ReadAllBytes(cache))){
-            if(doc.RootElement.GetProperty("entries").GetArrayLength()!=0)return 93;
+            var kept=doc.RootElement.GetProperty("entries");
+            if(kept.GetArrayLength()!=1 || kept[0].GetProperty("profileID").GetGuid()!=first)return 93;
+            if(!Directory.EnumerateFiles(store,"usage-cache.invalid-*.bak").Any(p=>File.ReadAllBytes(p).SequenceEqual(partial)))return 154;
         }
         Console.WriteLine("Host regression OK: preflight, post-close mutation, recovery, concurrent changes, cache, removal and rollback");
         return 0;

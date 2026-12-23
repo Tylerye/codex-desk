@@ -364,6 +364,7 @@ public struct CodexExecutableLocator: Sendable {
         if let explicitURL, isExecutable(explicitURL.path) {
             return explicitURL
         }
+        if environment["DESK_CLI_DISABLED"] == "1" { throw CodexClientError.executableNotFound }
         let command = environment["CODEX_CLI_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let executable = command.flatMap { $0.isEmpty ? nil : $0 } ?? "codex"
         #if os(Windows)

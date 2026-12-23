@@ -20,12 +20,14 @@ static partial class Tests {
         var s=new DeskState{profiles=Program.ExampleProfiles(5)};
         var a=s.profiles.slots;
         foreach(var item in a){
-            item.five=0;item.week=85;item.measured=now;item.fiveReset=now.AddHours(1);item.weekReset=now.AddDays(2);
+            item.plan="Plus";item.five=0;item.week=85;item.measured=now;item.fiveReset=now.AddHours(1);item.weekReset=now.AddDays(2);
         }
         a[4].five=20;a[4].week=97;
         s.page=Screen.Home;s.identity=new Identity{active=a[0].id};
         s.data.MergeQuota(new Row{time=now,five=5,week=85,fiveReset=now.AddHours(1),weekReset=now.AddDays(2)});
         Func<QuotaAdvice> find=()=>QuotaAdvice.Find(s,prefs,now);
+        Check(Profiles.StageBudget("stage init",true)==45000 && Profiles.StageBudget("stage copied",false)==0 &&
+            Profiles.StageBudget("stage copied",true)>600000 && Profiles.StageBudget("quotas 1 2",true)==0,"bounded protocol stages");
         Check(find()==null,"off by default");
         prefs.suggestProfile=true;
         var path=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"Desk-Prefs-"+Guid.NewGuid().ToString("N")+".json");
@@ -48,9 +50,10 @@ static partial class Tests {
             Check(copy.minimizeToTaskbar && copy.exitOnClose && copy.showOnStartup,"persist tray opt-outs");
             Check(copy.Expanded==prefs.Expanded,"persist open sections");
             Check(copy.suggestProfile && copy.preferSmaller && copy.Warning==20,"reload suggestion settings");
-        }finally{System.IO.File.Delete(path);}
+        }finally{System.IO.File.Delete(path);System.IO.File.Delete(path+".bak");}
         prefs.preferSmaller=false;prefs.warningPercent=0;
         Check(find().profile==a[4],"four exhausted accounts");
+        a[3].plan="Pro";Check(find().profile==a[3],"Pro ranked by week");a[3].plan="Plus";
         var activeSample=a[0].measured;
         a[0].measured=now;
         Profiles.CheckPoll(a[0],Guid.NewGuid());
@@ -148,7 +151,7 @@ static partial class Tests {
     }
     public static int Run(){
         try{
-            CheckAccounts();CheckAdvice();CheckTotals();CheckTaskTokens();
+            CheckAccounts();AccountProjection();CheckAdvice();CheckTotals();CheckTaskTokens();
             Check(DeskPaths.StoreFor(@"C:\Dummy",false)==@"C:\Dummy\CodexDesk\Profiles","isolated store");
             Check(DeskPaths.StoreFor(@"C:\Dummy",true)==@"C:\Dummy\Codex Account Switcher","shared store");
             Check(!DeskPaths.Local(@"\\host\path") && !DeskPaths.Local(@"C:\Profiles\..\Other"),"refuse unsafe root");

@@ -23,18 +23,21 @@ public enum WeeklyUsageNormalizer {
         _ windows: [RateLimitWindow], resetCreditsRemaining: Int? = nil,
         resetCredits: [BankedResetCredit]? = nil
     ) throws -> WeeklyUsage {
-        guard let weekly = windows
+        let weekly = windows
             .filter({ minimumWeeklyMinutes...maximumWeeklyMinutes ~= $0.windowDurationMins })
             .max(by: { $0.windowDurationMins < $1.windowDurationMins })
-        else {
+        let month = windows.first { $0.windowDurationMins % 1440 == 0 && (28...31).contains($0.windowDurationMins / 1440) }
+        let fiveHour = windows.first { $0.windowDurationMins == fiveHourMinutes }
+        guard weekly != nil || month != nil || fiveHour != nil else {
             throw CodexClientError.weeklyUsageUnavailable
         }
 
-        let fiveHour = windows.first { $0.windowDurationMins == fiveHourMinutes }
-
         return WeeklyUsage(
-            remainingPercent: remainingPercent(for: weekly),
-            resetsAt: Date(timeIntervalSince1970: weekly.resetsAt),
+            remainingPercent: weekly.map { remainingPercent(for: $0) },
+            resetsAt: weekly.map { Date(timeIntervalSince1970: $0.resetsAt) },
+            monthRemainingPercent: month.map { remainingPercent(for: $0) },
+            monthResetsAt: month.map { Date(timeIntervalSince1970: $0.resetsAt) },
+            monthDays: month.map { $0.windowDurationMins / 1440 },
             fiveHourRemainingPercent: fiveHour.map { remainingPercent(for: $0) },
             fiveHourResetsAt: fiveHour.map { Date(timeIntervalSince1970: $0.resetsAt) },
             resetCreditsRemaining: resetCreditsRemaining,

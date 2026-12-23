@@ -44,6 +44,7 @@ sealed class Art {
         string end=Light(shine)<54 && !light?Blend(shine,"FFFFFF",.36):shine;
         if(light && Light(main)>202)visible=Blend(main,"220015",.66);
         band=Gradient(4,visible,visible,end);
+        if(!light && t.palette==5)band=Gradient(4,"E4E6EC","FAFBFF","CFD5E1");
         glass=light?Gradient(75,"CCFFFFFF","84FFFFFF","57FFF9FB"):Gradient(82,"36FFFFFF","1CFFFFFF","12F0E8EF","2BD7CBDB");
         active=light?Gradient(75,"6C"+shine,"45"+main,"A7FFFFFF"):Gradient(75,"64"+main,"42"+wine,"25"+shine);
         if(north){
@@ -77,6 +78,18 @@ sealed class Art {
     internal static string Number(long? value){
         if(!value.HasValue)return "—";
         return value<1000?value.ToString():((double)value/1000).ToString("0.#",Ru)+"К";
+    }
+    internal static string Until(DateTime? reset,DateTime now,bool shortForm=false){
+        if(!reset.HasValue)return shortForm?"—":"Нет данных";
+        var left=reset.Value.ToUniversalTime()-now.ToUniversalTime();
+        if(left<=TimeSpan.Zero)return shortForm?"Ожидаем":"Ждем обновления";
+        long m=(long)Math.Ceiling(left.TotalMinutes);
+        string text=m<60?m+" мин":m<1440?m/60+" ч"+(m%60==0?"":" "+m%60+" мин"):
+            m/1440+" д"+(m/60%24==0?"":" "+m/60%24+" ч");
+        return shortForm?text:"Через "+text;
+    }
+    internal static string ExactReset(DateTime? reset){
+        return reset.HasValue?"Сброс "+reset.Value.ToLocalTime().ToString("d MMMM yyyy, HH:mm",Ru):null;
     }
     internal static string ResetLabel(DateTime? reset,DateTime localNow,bool compact=false){
         if(!reset.HasValue)return "Нет данных";
@@ -176,6 +189,7 @@ sealed class Art {
         }){Width=size,Height=size,VerticalAlignment=VerticalAlignment.Center};
     }
     internal static readonly Dictionary<string,string> Icons=new Dictionary<string,string>{
+        {"down","M5 9l7 7 7-7"},
         {"shield","M12 2L21 5V11C21 16 17 20 12 22 7 20 3 16 3 11V5ZM8 12L11 15 16 9"},
         {"trash","M3 6 H21 M9 6 V3 H15 V6 M6 6 L7 21 H17 L18 6 M10 10 V17 M14 10 V17"},
         {"keyboard","M4 5 H20 Q22 5 22 7 V17 Q22 19 20 19 H4 Q2 19 2 17 V7 Q2 5 4 5 M6 9 H6.2 M10 9 H10.2 M14 9 H14.2 M18 9 H18.2 M6 12 H6.2 M10 12 H10.2 M14 12 H14.2 M18 12 H18.2 M9 15 H15"},

@@ -14,6 +14,8 @@ using HarnessPanel;
 // The Swift host is the sole owner of profile operations. No credentials in this protocol.
 static class Guard {
     public static int LoginAllowed;
+    // One command per bridge process. Watch cancellation while the host is still starting.
+    internal static Task? LoginStop;
     public static bool CopyLogin;
     internal static bool AllowedUrl(string? text){
         if(string.IsNullOrEmpty(text) || text.Length>16384 || text.Any(c=>char.IsControl(c)||c=='"'||c=='\\'))return false;
@@ -22,9 +24,12 @@ static class Guard {
         return uri.IdnHost is "auth.openai.com" or "chatgpt.com";
     }
     internal static void OpenLogin(string? url){
-        if(Interlocked.Exchange(ref LoginAllowed,0)!=1 || !AllowedUrl(url)){
+        int permission=Interlocked.Exchange(ref LoginAllowed,0);
+        if(!AllowedUrl(url) || permission!=1 && permission!=-1){
             Failure=41;throw new IOException("Unexpected browser request");
         }
+        // Acknowledge a late request without touching the clipboard or launching the browser.
+        if(permission==-1 || LoginStop?.IsCompleted==true)return;
         try{
             if(CopyLogin){
                 if(!Fixture)LoginClipboard.Copy(url!);
@@ -54,7 +59,7 @@ static class Guard {
             else if(close)SimulatedClose?.Invoke();
             Closed=close;
         }catch(Exception e){
-            Failure=close?(e is ForeignDesktopException?52:e is TimeoutException?32:31):15;
+            Failure=close?(e is ForeignDesktopException?52:e is UnknownChildException?58:e is TimeoutException?32:31):15;
             throw;
         }
     }
@@ -157,7 +162,7 @@ static class Bridge {
         })??throw new IOException();
         probe.StandardInput.Close();
         if(!probe.WaitForExit(5000)){probe.Kill(true);throw new IOException();}
-        if(probe.ExitCode!=0 || probe.StandardOutput.ReadToEnd().Trim()!="desk-host-104.3")throw new IOException();
+        if(probe.ExitCode!=0 || probe.StandardOutput.ReadToEnd().Trim()!="desk-host-110.2")throw new IOException();
         return host;
     }
     static bool AutoReset(){
@@ -313,23 +318,42 @@ static class Bridge {
         }
         return 0;
     }
-    internal static HashSet<Guid> CachedFor(Guid poll,string store){
+    internal static HashSet<Guid> CachedFor(Guid poll,string store,IReadOnlyDictionary<Guid,string?>? plans=null){
         var result=new HashSet<Guid>();
         try{
-            string path=Path.Combine(store,"usage-cache.json");
+            string path=Path.Combine(store,DeskPaths.UsageFile);
             if(!File.Exists(path) || (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0 || new FileInfo(path).Length>524288)return result;
             using var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
             using var data=JsonDocument.Parse(f);
+            var seen=new HashSet<Guid>();
             foreach(var entry in data.RootElement.GetProperty("entries").EnumerateArray()){
-                long at=entry.GetProperty("fetchedAt").GetDateTimeOffset().ToUnixTimeSeconds();
-                if(poll!=Guid.Empty && entry.TryGetProperty("pollID",out var marker) && marker.TryGetGuid(out var id) && id==poll &&
-                   at<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() && entry.TryGetProperty("usage",out var u) &&
-                   u.ValueKind==JsonValueKind.Object)result.Add(entry.GetProperty("profileID").GetGuid());
+                if(entry.ValueKind!=JsonValueKind.Object || !entry.TryGetProperty("profileID",out var profile) ||
+                   profile.ValueKind!=JsonValueKind.String || !profile.TryGetGuid(out var owner))continue;
+                if(!seen.Add(owner)){result.Remove(owner);continue;}
+                if(poll!=Guid.Empty && entry.TryGetProperty("pollID",out var marker) && marker.ValueKind==JsonValueKind.String &&
+                   marker.TryGetGuid(out var id) && id==poll && entry.TryGetProperty("fetchedAt",out var fetched) &&
+                   fetched.ValueKind==JsonValueKind.String && fetched.TryGetDateTimeOffset(out var at) &&
+                   at.ToUnixTimeSeconds()<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() && entry.TryGetProperty("usage",out var u) &&
+                   u.ValueKind==JsonValueKind.Object){
+                    string? plan=null;
+                    plans?.TryGetValue(owner,out plan);
+                    bool month=u.TryGetProperty("monthDays",out var days) && days.ValueKind==JsonValueKind.Number &&
+                        days.TryGetInt32(out int count) && count is >=28 and <=31 &&
+                        ValidWindow(u,"monthRemainingPercent","monthResetsAt");
+                    if(DeskPaths.HasPeriod(plan??"",ValidWindow(u,"fiveHourRemainingPercent","fiveHourResetsAt"),
+                        ValidWindow(u,"remainingPercent","resetsAt"),month))result.Add(owner);
+                }
             }
         }catch(Exception){result.Clear();}
         return result;
     }
+    static bool ValidWindow(JsonElement item,string value,string reset){
+        return item.TryGetProperty(value,out var n) && n.ValueKind==JsonValueKind.Number && n.TryGetInt32(out int remaining) &&
+            remaining is >=0 and <=100 && item.TryGetProperty(reset,out var when) && when.ValueKind==JsonValueKind.String &&
+            when.TryGetDateTimeOffset(out var end) && end>DateTimeOffset.UtcNow;
+    }
     static string FailureKind(string? error)=>error switch{
+        "Quota cache unavailable."=>"cache",
         "The Codex executable could not be found."=>"missing",
         "Codex app-server did not respond before the timeout."=>"timeout",
         "Codex did not return an account identity."=>"login",
@@ -337,23 +361,31 @@ static class Bridge {
         _ when error?.StartsWith("Codex app-server failed to start:",StringComparison.Ordinal)==true=>"launch",
         _=>"unknown"
     };
-    static async Task WaitForCache(CoreClient core){
+    static async Task WaitForCache(CoreClient core,IReadOnlyDictionary<Guid,string?> plans){
         Console.WriteLine("stage quotas");
         var poll=core.State.PollID;
         if(!Guard.Fixture)Console.WriteLine($"poll {poll:N}");
         var watch=Stopwatch.StartNew();
         int last=-1;
+        // Four workers. Allow multiple batches while keeping a finite budget for the UI.
+        var budget=TimeSpan.FromSeconds(Math.Clamp(25*((core.State.Accounts.Length+3)/4),45,150));
         while(true){
-            var rows=core.State.Accounts;
-            var fresh=Guard.Fixture?rows.Where(x=>x.UsageStatus=="loaded").Select(x=>x.Profile.Id).ToHashSet():CachedFor(poll,Store);
+            var snapshot=core.State;
+            var rows=snapshot.Accounts;
+            var fresh=Guard.Fixture?rows.Where(x=>x.UsageStatus=="loaded").Select(x=>x.Profile.Id).ToHashSet():CachedFor(poll,Store,plans);
             int count=rows.Count(x=>fresh.Contains(x.Profile.Id));
             if(count!=last){Console.WriteLine($"quotas {count} {rows.Length}");last=count;}
-            if(count==rows.Length || watch.ElapsedMilliseconds>=25000 ||
-               (watch.ElapsedMilliseconds>=3000 && rows.All(x=>fresh.Contains(x.Profile.Id) || x.UsageStatus is "stale" or "unavailable"))){
+            if(count==rows.Length || watch.Elapsed>=budget || (!Guard.Fixture && !snapshot.Polling && snapshot.PollID==poll)){
                 if(count<rows.Length){
-                    var kinds=rows.Where(x=>!fresh.Contains(x.Profile.Id)).Select(x=>FailureKind(x.UsageError)).Distinct().ToArray();
+                    string Kind(AccountRow row)=>row.UsageStatus=="loaded"?"period":FailureKind(row.UsageError);
+                    foreach(var row in rows.Where(x=>!fresh.Contains(x.Profile.Id))){
+                        string failure=Kind(row);
+                        if(failure=="unknown" && watch.Elapsed>=budget)failure="timeout";
+                        Console.WriteLine($"profile-error {row.Profile.Id:N} {failure}");
+                    }
+                    var kinds=rows.Where(x=>!fresh.Contains(x.Profile.Id)).Select(Kind).Distinct().ToArray();
                     string reason=kinds.Length==1?kinds[0]:"unknown";
-                    if(reason=="unknown" && watch.ElapsedMilliseconds>=25000)reason="timeout";
+                    if(reason=="unknown" && watch.Elapsed>=budget)reason="timeout";
                     Console.WriteLine($"quota-error {reason} {count} {rows.Length}");
                 }
                 break;
@@ -363,6 +395,7 @@ static class Bridge {
     }
     static async Task<int> Execute(string path,string home,Guid active,Guid target){
         Console.WriteLine("stage init");
+        if(operation=="add")Guard.LoginStop=Task.Run(()=>Console.ReadLine());
         FileStream? locked=null;
         LoginInspector.Inspection? recovery=null;
         string? removalProof=null;
@@ -387,10 +420,15 @@ static class Bridge {
         }
         using var readGuard=locked;
         await using var core=new CoreClient(path,Guard.Fixture?AppContext.BaseDirectory:Store,home,!Guard.Fixture);
-        try{await core.InitializeAsync(operation=="bootstrap" || recovery!=null,recovery?.Proof).WaitAsync(TimeSpan.FromSeconds(45));}
+        try{await core.InitializeAsync(operation=="bootstrap" || recovery!=null,recovery?.Proof);}
         catch(TimeoutException){return 25;}catch(Exception){return 26;}
         finally{locked?.Dispose();}
         Console.WriteLine("stage account");
+        if(core.State.PendingCleanup){
+            // A failed recovery must block changes but need not suppress quota reads.
+            if(operation!="refresh")return 59;
+            Console.WriteLine("cleanup-pending");
+        }
         if(operation=="bootstrap" || recovery!=null){
             if(core.State.ActiveAccountID is not Guid saved || !Ready(core.State,saved))return 28;
             if(recovery!=null && !recovery.Preserved(saved,core.State.Accounts.Select(x=>x.Profile.Id)))return 45;
@@ -406,7 +444,8 @@ static class Bridge {
             if(operation=="add" || operation=="remove-confirmed" || operation=="remove-damaged"){
                 code=await Manage(core,active,target,operation=="add",removalProof);
             }else code=await Apply(core,active,target);
-        }catch(Exception){return Guard.Failure!=0?Guard.Failure:27;}
+        }catch(TimeoutException){return 56;}
+        catch(Exception){return Guard.Failure!=0?Guard.Failure:27;}
         finally{Guard.Recheck=null;}
         if(Guard.Failure!=0)return Guard.Failure;
         if(code!=0)return code;
@@ -419,7 +458,9 @@ static class Bridge {
                 Console.WriteLine($"verified {result:N}");
             }catch{return 14;}
         }
-        if(!Guard.Fixture || target!=Guid.Empty || operation=="add")await WaitForCache(core);
+        var plans=core.State.Accounts.ToDictionary(x=>x.Profile.Id,
+            x=>Guard.Fixture?null:LoginInspector.SavedPlan(Store,x.Profile.Id,x.Profile.Email));
+        if(!Guard.Fixture || target!=Guid.Empty || operation=="add")await WaitForCache(core,plans);
         foreach(var row in core.State.Accounts){
             Guid selected=operation=="switch-confirmed"?target:active;
             if(!Guard.Fixture && row.Profile.Id!=selected && LoginInspector.Evidence(Store,row.Profile.Id).Ticket is string version)
@@ -428,7 +469,7 @@ static class Bridge {
                 Console.WriteLine($"invalid {row.Profile.Id:N}"+(LoginInspector.Damaged(Store,row.Profile.Id)?" removable":""));
                 continue;
             }
-            if(!Guard.Fixture && LoginInspector.SavedPlan(Store,row.Profile.Id,row.Profile.Email) is string plan)
+            if(plans.TryGetValue(row.Profile.Id,out var plan) && plan!=null)
                 Console.WriteLine($"plan {row.Profile.Id:N} {plan}");
             if(row.Subscription!=null)
                 Console.WriteLine(row.Profile.Id.ToString("N")+" "+row.Subscription.ActiveUntil.ToLocalTime().ToString("yyyy-MM-dd"));
@@ -445,10 +486,12 @@ static class Bridge {
             if(core is CoreClient client)await client.RemoveAsync(target,operation=="remove-damaged",proof);
             else return 44;
             var result=core.State;
+            if(result.Error!=null && !result.Accounts.Any(x=>x.Profile.Id==target))return 57;
+            if(FailureKind(result.Error)=="cache")return 60;
             if(!Ready(result,active) || !before.SetEquals(result.Accounts.Select(r=>r.Profile.Id)))return 44;
             if(!Guard.Fixture){
                 if(Directory.Exists(Path.Combine(Store,"accounts",target.ToString("D"))))return 44;
-                string cache=Path.Combine(Store,"usage-cache.json");
+                string cache=Path.Combine(Store,DeskPaths.UsageFile);
                 if(File.Exists(cache)){
                     if(new FileInfo(cache).Length>524288 || (File.GetAttributes(cache)&FileAttributes.ReparsePoint)!=0)return 44;
                     using var data=JsonDocument.Parse(File.ReadAllBytes(cache));
@@ -459,25 +502,32 @@ static class Bridge {
         }
         if(before.Count>=100)return 50;
         if(target!=Guid.Empty)return 13;
+        var stop=Guard.LoginStop??throw new InvalidOperationException();
+        if(stop.IsCompleted)return 40;
         Console.WriteLine("stage login");
-        bool cancel=false;
+        bool cancel=false,expired=false;
+        long cancelAt=0;
         Interlocked.Exchange(ref Guard.LoginAllowed,1);
         try{
             await core.CommandAsync("add");
-            var stop=Task.Run(()=>Console.ReadLine());
             var elapsed=Stopwatch.StartNew();
             while(core.State.IsAddingAccount){
                 if(!cancel && (stop.IsCompleted || elapsed.Elapsed.TotalSeconds>=600)){
-                    cancel=true;Interlocked.Exchange(ref Guard.LoginAllowed,0);
+                    expired=!stop.IsCompleted;
+                    cancel=true;cancelAt=elapsed.ElapsedMilliseconds;
+                    Interlocked.CompareExchange(ref Guard.LoginAllowed,-1,1);
                     await core.CommandAsync("cancelAdd");
                 }else if(Guard.Fixture && !cancel && elapsed.ElapsedMilliseconds>=400){
                     await core.CommandAsync("fixtureComplete");
                 }
+                if(cancel && elapsed.ElapsedMilliseconds-cancelAt>10000)return 54;
                 if(elapsed.Elapsed.TotalSeconds>625)return 45;
-                await Task.Delay(150);
+                if(cancel)await Task.Delay(50);
+                else await Task.WhenAny(stop,Task.Delay(150));
             }
         }finally{Interlocked.Exchange(ref Guard.LoginAllowed,0);}
         var final=core.State;
+        if(final.PendingCleanup)return 59;
         if(!Ready(final,active))return 45;
         var current=final.Accounts.Select(r=>r.Profile.Id).ToHashSet();
         if(current.Count==before.Count+1 && before.IsSubsetOf(current)){
@@ -487,7 +537,10 @@ static class Bridge {
             await core.CommandAsync("refresh");
             return 0;
         }
-        if(cancel && current.SetEquals(before) && string.IsNullOrWhiteSpace(final.Error))return 40;
+        if(cancel){
+            if(!current.SetEquals(before) || !string.IsNullOrWhiteSpace(final.Error))return 54;
+            return expired?55:40;
+        }
         return 43;
     }
     static bool Ready(AccountSnapshot s,Guid current)=>s.ActiveAccountID==current && s.ActiveIdentityConfirmed &&
@@ -536,9 +589,36 @@ static class Bridge {
            !DesktopController.SelectDesktop(true,()=>{}))return 1;
         try{DesktopController.SelectDesktop(null,()=>{});return 1;}catch(IOException){}
         try{DesktopController.SelectDesktop(true,()=>throw new ForeignDesktopException());return 1;}catch(ForeignDesktopException){}
+        const string root=@"C:\Fixture\app\Codex.exe";
+        if(!DesktopProcessTree.IsComponent(root,root) ||
+           !DesktopProcessTree.IsComponent(root,@"C:\Fixture\app\resources\codex.exe") ||
+           DesktopProcessTree.IsComponent(root,@"C:\Fixture\app\Viewer.exe") ||
+           DesktopProcessTree.IsComponent(root,@"C:\Other\resources\codex.exe") ||
+           DesktopProcessTree.IsComponent(root,null))return 1;
+        var handoff=Directory.CreateTempSubdirectory("Desk-Retry-");
+        try{
+            int me=Environment.ProcessId;
+            try{DesktopProcessTree.VerifyNoLateChildren([0],[(me,0)],handoff.FullName);return 1;}catch(IOException){}
+            try{DesktopProcessTree.RequireExited(handoff.FullName);return 1;}catch(UnknownChildException){}
+            var marker=handoff.GetFiles("*.wait").Single();
+            marker.MoveTo(Path.Combine(handoff.FullName,$"{me}-1.wait"));
+            DesktopProcessTree.RequireExited(handoff.FullName);
+            if(handoff.GetFiles().Length!=0)return 1;
+        }finally{handoff.Delete(true);}
         DesktopProcessTree.VerifyNoLateChildren([1,2],[(2,1),(4,3)]);
         try{DesktopProcessTree.VerifyNoLateChildren([1,2],[(5,2)]);return 1;}catch(IOException){}
-        int checks=18;
+        const string local=@"C:\Fixture\Local", system=@"C:\Windows\System32";
+        string helpers=Path.Combine(local,@"OpenAI\Codex");
+        bool Passive(string relative)=>DesktopProcessTree.WaitOnly(Path.Combine(helpers,relative),local,system);
+        if(!Passive(@"bin\0123456789abcdef\codex.exe") ||
+           !Passive(@"bin\0123456789abcdef\codex-code-mode-host.exe") ||
+           !Passive(@"runtimes\cua_node\0123456789abcdef\bin\node_repl.exe") ||
+           !Passive(@"runtimes\cua_node\0123456789abcdef\bin\node_modules\@oai\sky\bin\windows\swift\x64\codex-computer-use-swift.exe") ||
+           !DesktopProcessTree.WaitOnly(Path.Combine(system,"conhost.exe"),local,system) ||
+           Passive(@"bin\0123456789abcdef\pwsh.exe") || Passive(@"bin\not-a-version\codex.exe") ||
+           Passive(@"bin\0123456789abcdef\conhost.exe") || Passive(@"bin\0123456789abcdef\..\codex.exe") ||
+           DesktopProcessTree.WaitOnly(@"C:\Other\bin\0123456789abcdef\codex.exe",local,system))return 1;
+        int checks=28;
         foreach(var bad in new[]{s with {ActiveAccountID=b},s with {ActiveIdentityConfirmed=false},s with {IsMutating=true},
                 s with {IsAddingAccount=true},s with {Error="test"},s with {Accounts=[rows[0],rows[0]]},
                 s with {Settings=new Preferences(AutoResetEnabled:true)}}){

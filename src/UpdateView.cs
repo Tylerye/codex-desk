@@ -75,12 +75,12 @@ partial class Pulse {
                     Draw("startup");
                 },null,true,37);
                 ShowPicker("startup",Stack(Para("Исправить автозапуск?",18,null,600),
-                    Space(Para("Старая копия Desk не найдена. Сохранить прежний ярлык и запускать эту копию?",13,art.tone),0,10,0,14),
+                    Space(Para("Прежняя копия Desk не найдена\nСохранить ярлык и запускать эту копию?",13,art.tone),0,10,0,14),
                     Pair(cancel,repair)),320,cancel,true);
                 return;
             }
             Startup.Set(on);
-            Stage(on?"Ярлык создан. Проверь автозагрузку Windows":"Автозапуск выключен");
+            Stage(on?"Ярлык создан — проверь автозагрузку Windows":"Автозапуск выключен");
             return;
         }catch(UnauthorizedAccessException){state.notice="Нет доступа к папке автозагрузки";}
         catch(OtherLauncher){state.notice="Отключи автозапуск в другой копии Desk, выйди из нее и включи здесь";}
@@ -94,7 +94,7 @@ partial class Pulse {
         var minimize=Toggle("trayMin","Сворачивать в трей",!settings.minimizeToTaskbar,on=>{settings.minimizeToTaskbar=!on;SaveSoon();});
         var close=Toggle("trayClose","Крестик скрывает в трей",!settings.exitOnClose,on=>{settings.exitOnClose=!on;RedrawOption("trayClose");});
         var hidden=Toggle("trayStart","Автозапуск в трее",!settings.showOnStartup,on=>{settings.showOnStartup=!on;SaveSoon();});
-        Hint(close,"Диктовка продолжит работать. Для выхода открой меню значка в трее");
+        Hint(close,"Диктовка продолжит работать\nДля выхода открой меню значка в трее");
         Hint(hidden,"Только при запуске вместе с Codex");
         var auto=Toggle("updates","Проверять обновления",settings.checkUpdates,on=>{
             settings.checkUpdates=on;
@@ -106,7 +106,7 @@ partial class Pulse {
             if(!checking && available==null)releaseStatus=null;
             UpdateStatus();
         });
-        Hint(auto,"Через GitHub при запуске Desk или Codex и раз в сутки. Установка с подтверждением");
+        Hint(auto,"Проверяем GitHub при запуске Desk или Codex и раз в сутки\nУстанавливаем только с твоего согласия");
         var action=ActionButton("release","Проверить",()=>{
             if(available==null)CheckRelease(true);else ConfirmUpdate();
         },null,false,32);
@@ -119,6 +119,11 @@ partial class Pulse {
             Option("Автозапуск в трее",hidden,38),Option("Сворачивать в трей",minimize,38),
             Option("Крестик скрывает в трей",close,38),
             Space(new Border{Height=1,Background=art.B(art.edge)},0,7,0,6),
+            Space(Txt("Интервал проверки лимитов",compact?13:14,null,500),0,4,0,6),
+            Space(ChoiceRow("interval:",new[]{"1 мин","2 мин","3 мин","5 мин"},Array.IndexOf(Intervals,settings.Minutes),i=>{
+                settings.pollMinutes=Intervals[i];
+                ApplyInterval();RedrawOption("interval:"+i);
+            }),0,0,0,4),
             Option("Проверять обновления",auto,38),Space(line,0,5,0,6));
         UpdateStatus();
         return SettingsBody(body);
@@ -126,7 +131,7 @@ partial class Pulse {
     async void CheckRelease(bool manual){
         if(demo){releaseStatus="В демо сеть отключена";UpdateStatus();return;}
         if(closed || checking || downloading || installing || (!manual && !settings.checkUpdates))return;
-        checking=true;releaseStatus="Проверяю GitHub…";UpdateStatus();
+        checking=true;releaseStatus="Проверяю GitHub";UpdateStatus();
         var cancel=new CancellationTokenSource();updateRequest=cancel;
         settings.lastCheck=DateTime.UtcNow.Ticks;SaveSoon();
         try{
@@ -170,7 +175,7 @@ partial class Pulse {
             await Task.Run(()=>UpdateProcess.Prepare(patch,bytes,cancel.Token));
             allowPatchExit=true;
             Close();
-        }catch(InvalidDataException ex){releaseStatus=ex.Message=="runtime"?"Нужна полная сборка. Проверь движок":"Не удалось проверить патч";}
+        }catch(InvalidDataException ex){releaseStatus=ex.Message=="runtime"?"Нужна полная сборка — проверь движок":"Не удалось проверить патч";}
          catch(HttpRequestException){releaseStatus="Не удалось скачать патч";}
          catch(OperationCanceledException){releaseStatus="Загрузка отменена";}
          catch{releaseStatus="Установка не началась";}

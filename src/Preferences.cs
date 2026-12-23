@@ -87,11 +87,12 @@ partial class Pulse {
     }
     UIElement Preferences(){
         return Stack(
+            settings.Unreadable?Space(Para("Не удалось прочитать настройки\nИзменения временные — перезапусти Desk",13,art.tone),0,4,0,10):null,
             SettingsGroup(SettingsSection.Appearance,"Оформление",AppearanceOptions),
             SettingsGroup(SettingsSection.Voice,"Диктовка",VoiceOptions),
             SettingsGroup(SettingsSection.Startup,"Запуск и обновления",SystemOptions),
-            SettingsGroup(SettingsSection.Suggestions,"Подсказки на главной",AdviceSettings),
-            Space(Support("settingsContact"),0,10,0,2));
+            SettingsGroup(SettingsSection.Suggestions,"Подсказки и уведомления",AdviceSettings),
+            Space(Support("Есть вопросы?","settingsContact"),0,10,0,2));
     }
     FrameworkElement SettingsGroup(SettingsSection key,string title,Func<UIElement> content){
         bool open=settings.IsOpen(key);
@@ -102,7 +103,7 @@ partial class Pulse {
         arrow.RenderTransformOrigin=new Point(.5,.5);
         if(open)arrow.RenderTransform=new RotateTransform(90);
         Put(head,Txt(title,compact?14:15.5,null,600),1);
-        if(!open && key==SettingsSection.Suggestions && settings.suggestProfile)
+        if(!open && key==SettingsSection.Suggestions && (settings.suggestProfile || settings.notifyLimit))
             Put(head,Txt(settings.Warning+"%",12,art.accent,600),2);
         if(!open && key==SettingsSection.Startup){
             foldedRelease=Put(head,Txt("",12,art.accent,600),2);
@@ -133,6 +134,59 @@ partial class Pulse {
         if(open)block.Children.Add(content());
         else block.Children.Add(new Border{Background=art.B(art.edge),Height=1,Margin=new Thickness(5,0,5,0)});
         return Space(block,0,key==SettingsSection.Appearance?0:4);
+    }
+    ThemeLibrary savedThemes;
+    FrameworkElement ThemeSlots(){
+        if(savedThemes==null)savedThemes=ThemeLibrary.Load(demo?null:settingsPath);
+        if(savedThemes.unreadable)return Para("Не удалось открыть сохраненные темы",12,art.tone);
+        var row=Line();
+        for(int i=0;i<5;i++){
+            int index=i;
+            string key="theme:"+i;
+            var saved=savedThemes.slots[i];
+            string label=saved==null?"Сохранить текущую тему в ячейке "+(i+1):"Тема "+(i+1);
+            var face=new Border{Height=28,CornerRadius=new CornerRadius(9),BorderBrush=art.outline,BorderThickness=new Thickness(1)};
+            if(saved==null){
+                face.Background=art.glass;face.Child=Center(art.Icon("plus",15,art.tone));
+            }else{
+                var t=saved.appearance;
+                var preview=new Art(t);
+                face.Background=Art.Gradient(56,preview.main,preview.shine);
+                face.Child=Center(new Border{Background=art.B("9A11131A"),CornerRadius=new CornerRadius(8),
+                    Width=16,Height=16,Child=Center(Txt((i+1).ToString(),11,"FFFFFF",600))});
+                label+="  "+DeskSettings.Names[t.palette]+"  "+DeskSettings.Faces[t.font];
+            }
+            var b=Btn(key,label,face,()=>ChooseTheme(index,key),30,8,false);
+            b.Width=compact?29:34;b.Padding=new Thickness(0);
+            Hint(b,label);row.Children.Add(Space(b,index==0?0:5));
+        }
+        return Option("Мои темы",row);
+    }
+    void ChooseTheme(int index,string key){
+        var saved=savedThemes.slots[index];
+        Action store=()=>{
+            DismissPicker(true);
+            if(!savedThemes.Store(index,settings)){Stage("Не удалось сохранить тему");return;}
+            state.notice=demo?"Тема сохранена до выхода из демо":"Тема сохранена";
+            Draw(key);
+        };
+        if(saved==null){store();return;}
+        var t=saved.appearance;
+        var apply=ActionButton("pick:use","Применить",()=>{
+            DismissPicker(true);saved.Apply(settings);state.notice=null;
+            ApplyArt();Draw(key);SaveSoon();
+        },null,true,36);
+        var replace=ActionButton("pick:replace","Заменить текущей",()=>{
+            DismissPicker(false);
+            var yes=ActionButton("pick:yes","Заменить",store,null,true,36);
+            var no=ActionButton("pick:no","Отмена",()=>DismissPicker(true),null,false,36);
+            ShowPicker(key,Stack(Para("Заменить тему "+(index+1)+"?",15,null,600),Space(Pair(no,yes),0,12)),274,no,true);
+        },null,false,36);
+        var preview=new Art(t);
+        var strip=new Border{Height=22,CornerRadius=new CornerRadius(8),Background=Art.Gradient(56,preview.main,preview.shine)};
+        ShowPicker(key,Stack(strip,Space(Para("Тема "+(index+1)+" — "+DeskSettings.Names[t.palette],15,null,600),0,10),
+            Space(Para(DeskSettings.Faces[t.font]+(t.light?"   Светлая":"   Темная"),12,art.tone),0,3,0,12),
+            apply,Space(replace,0,7)),272,apply,true);
     }
     UIElement AppearanceOptions(){
         var theme=settings.theme;
@@ -168,7 +222,7 @@ partial class Pulse {
         var change=Btn("icons","Значки",Option("Значки",preview,36),OpenIcons,41,10,false);
         change.Template=textAction;
         var options=Stack(Option("Светлая тема",Toggle("light","Светлая тема",theme.light,v=>{theme.light=v;SaveTheme("light");})),
-            Option("Палитра",tones),inks,Option("Шрифт",face),change);
+            Option("Палитра",tones),inks,Option("Шрифт",face),change,ThemeSlots());
         return SettingsBody(options);
     }
     Border SettingsBody(FrameworkElement body){
@@ -206,11 +260,16 @@ partial class Pulse {
         allow.Visibility=Visibility.Collapsed;
         Hint(allow,"Windows запросит разрешение только для Skydive.Voice до выхода из Desk");
         voice.Children.Add(allow);
+        skyHint=null;
+        if(!welcome){
+            skyHint=Txt("",12,art.tone,400,true);
+            voice.Children.Add(Space(skyHint,0,4,0,6));
+            if(demo)SetSkyHint(settings.enabled[1]?"Ждет панель":"Выключено");
+        }
         RefreshVoiceView();
         if(welcome)return Glass(Space(Stack(Txt("Диктовка",14,null,600),
             Space(Txt("По умолчанию выключена",12,art.tone,400,true),0,2,0,4),
             voice),12,10,12,5),18);
-        if(!demo)voice.Children.Add(Space(Txt("Коротко нажми клавишу в чате Codex или в открытой панели Skydive",12,art.tone,400,true),0,4,0,6));
         return SettingsBody(voice);
     }
     void ConfirmReset(bool symbols){

@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $start=Get-Content -LiteralPath "$root/docs/START.md" -Raw
 if($start -match 'Закрой Desk|Системных уведомлений нет' -or $start -notmatch 'Выбери «Выйти» в меню трея Desk' -or
-   (Get-Content -LiteralPath "$root/README.md" -Raw) -notmatch 'уведомлений о лимитах'){throw 'Check exit and notification instructions'}
+   $start -notmatch 'Оба выключены по умолчанию' -or $start -notmatch 'Подсказки и уведомления'){throw 'Check exit and notification instructions'}
 foreach($doc in 'docs/INSTALL.md','docs/INSTALL.en.md','llms.txt'){
     $guide=Get-Content -LiteralPath "$root/$doc" -Raw
     foreach($term in 'desk-v1.json','desk-v2.json','автозапуск|startup','совместим|compatible','полн\w* ZIP|full ZIP'){
@@ -19,6 +19,8 @@ foreach($mode in '--verify-runtime','--test','--clean-test'){
     if($LASTEXITCODE){throw "Engine failed: $mode ($LASTEXITCODE)"}
 }
 & "$PSScriptRoot/check-polls.ps1" -Path $Path
+& "$PSScriptRoot/check-interrupt.ps1" -Path $Path
+& "$PSScriptRoot/check-processes.ps1" -Path $Path
 foreach($name in 'Codex','Skydive'){
     & (Join-Path $Path "Modules\$name.Voice.exe") --self-test | Out-Null
     if($LASTEXITCODE){throw "Voice module failed: $name"}
