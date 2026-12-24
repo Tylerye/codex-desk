@@ -1,15 +1,19 @@
 #requires -Version 7.4
-# Trusted local 1.0.4 ZIP only. No live shortcuts, credentials, signing or installation.
+# Only pinned local release ZIPs. No live shortcuts, credentials, signing or installation.
 param([Parameter(Mandatory)][string]$Path,[Parameter(Mandatory)][string]$PreviousZip)
 $ErrorActionPreference='Stop'
 $Path=(Resolve-Path -LiteralPath $Path).Path
 $work=[IO.Directory]::CreateTempSubdirectory('Desk-Upgrade-').FullName
-$old=Join-Path $work 'CodexDesk-1.0.4-win-x64'
 $rejected=Join-Path $work 'rejected'
 $stream=[IO.File]::OpenRead((Resolve-Path -LiteralPath $PreviousZip).Path)
 try {
     $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
-    if($digest -ne 'C4CE6E12D341720BA42BD81A013AE1047BDC0D7EEF4B7BD99B24B196D89935F4'){throw 'Unexpected 1.0.4 archive'}
+    $previous=switch($digest){
+        'C4CE6E12D341720BA42BD81A013AE1047BDC0D7EEF4B7BD99B24B196D89935F4' {'1.0.4'}
+        'A6B2A33B44BC71F1621EC729E3C4513D571E0DAD43D12C4344E7B96FE2670154' {'1.1.0'}
+        default {throw 'Unexpected archive'}
+    }
+    $old=Join-Path $work "CodexDesk-$previous-win-x64"
     $stream.Position=0
     [IO.Compression.ZipFile]::ExtractToDirectory($stream,$work)
 } finally {$stream.Dispose()}
@@ -25,7 +29,7 @@ foreach($file in 'CodexDesk.exe','Engine\DeskEngine.dll'){
 if((& "$old\Engine\Native\SwitcherHost.exe" --desk-protocol) -eq (& "$Path\Engine\Native\SwitcherHost.exe" --desk-protocol)){throw 'Host protocol did not change'}
 # Windows PowerShell loads the Framework assemblies without launching either desktop.
 & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command {
-    param($old,$app,$work,$rejected)
+    param($old,$app,$work,$rejected,$previous)
     $ErrorActionPreference='Stop'
     $ProgressPreference='SilentlyContinue'
     $a=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$old\CodexDesk.exe"))
@@ -56,7 +60,8 @@ if((& "$old\Engine\Native\SwitcherHost.exe" --desk-protocol) -eq (& "$Path\Engin
     $back.pin=$false
     if(!$back.Save($next)){throw 'Rollback save failed'}
     $again=$v2::Load($next)
-    if($again.pin -or $again.theme.palette -ne 7 -or $again.notifyLimit){throw 'Unexpected re-upgrade settings'}
+    if($again.pin -or $again.theme.palette -ne 7 -or $again.notifyLimit -ne ($previous -eq '1.1.0')){throw 'Unexpected re-upgrade settings'}
+    if($previous -eq '1.1.0' -and ($again.accountGrid -ne $false -or !$again.groupPlans -or $again.accountOrder -ne 2 -or $again.pollMinutes -ne 5)){throw 'Rollback lost account preferences'}
     $update=$b.GetType('HarnessPanel.UpdateProcess',$true)
     $flags=[Reflection.BindingFlags]'Static,NonPublic'
     $smoke=$update.GetMethod('Smoke',$flags)
@@ -90,7 +95,8 @@ if((& "$old\Engine\Native\SwitcherHost.exe" --desk-protocol) -eq (& "$Path\Engin
         if((Get-FileHash -LiteralPath "$old\$name").Hash -ne $before[$name]){throw 'Incomplete rollback'}
     }
     "Restored all $($names.Count) original files after incompatible update"
-    'Preferences 1.0.4 -> 1.1.0 -> 1.0.4 -> 1.1.0 OK. Older runtime rejected.'
-} -Args $old,$Path,$work,$rejected
+    $current=(Get-Item "$app\CodexDesk.exe").VersionInfo.ProductVersion
+    "Preferences $previous -> $current -> $previous -> $current OK. Older runtime rejected."
+} -Args $old,$Path,$work,$rejected,$previous
 if($LASTEXITCODE){throw 'Upgrade fixture failed'}
 "Isolated test output: $work"

@@ -46,7 +46,7 @@ partial class Pulse {
         if(!snapshotMode || !demo)throw new InvalidOperationException();
         var slot=state.Current;
         slot.pollFailed=failed;
-        slot.pollProblem=failed?"Не удалось обновить лимиты\nПопробуй еще раз":null;
+        slot.pollCode=failed?"unknown":null;
         slot.five=slot.week=null;slot.measured=null;
         UpdateHome(new Snapshot{status="Начни задачу в Codex, чтобы увидеть расход токенов"});
     }
@@ -92,6 +92,7 @@ static partial class Tests {
             w.Scenario(item);w.Draw();Image(w,item);
         }
         w.Scenario("accounts");w.state.profiles=Program.ExampleProfiles(7);w.Draw();Image(w,"seven");
+        w.Scenario("failed");w.Draw();Image(w,"poll-errors",1);
         w.Scenario("mismatch");w.Draw();Image(w,"mismatch");
         var previousTheme=w.settings.theme;
         w.settings.theme=new Appearance{palette=7,font=1};w.RefreshStyle();
@@ -516,7 +517,7 @@ static partial class Tests {
         w.Scenario("loggedout");w.Draw();w.UpdateLayout();
         Check(w.HasText("Войди в Codex") && w.HasText("Сохраненные профили"),"return from sign-out");
         w.Scenario("failed");w.Draw();w.UpdateLayout();
-        Check(w.HasText("Сбой обновления") && w.HasText("Codex не ответил"),"failed poll card and reason");
+        Check(w.HasText("Нет ответа") && w.HasText("Войди заново") && w.HasText("Причины указаны"),"distinct poll failures");
         w.Scenario("done");w.Draw();
         for(int fold=0;fold<4;fold++){
             w.Click("group:Студия Север");await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -662,7 +663,12 @@ static partial class Tests {
         w.Click("connect");await w.current;
         Check(s.page==Screen.Home && s.profiles.slots.Length==10 && s.Current.id==s.identity.active,"conflict resolution keeps list");
         w.Scenario("accounts");
-        var damaged=s.profiles.slots[1];damaged.invalid=true;w.Draw();
+        var damaged=s.profiles.slots[1];
+        damaged.pollFailed=true;damaged.pollCode="reauth";w.Draw();
+        Check(!w.Control("slot:"+damaged.id).IsEnabled && !s.Choose(damaged),"revoked login cannot replace active login");
+        damaged.pollCode="network";w.Draw();
+        Check(w.Control("slot:"+damaged.id).IsEnabled,"connectivity failure does not revoke login");
+        damaged.pollFailed=false;damaged.pollCode=null;damaged.invalid=true;w.Draw();
         Check(!s.Choose(damaged),"invalid cannot switch");
         w.Click("manage");Check(!s.Choose(damaged),"foreign identity stays protected");
         damaged.removable=true;w.Draw();w.Click("slot:"+damaged.id);

@@ -64,6 +64,7 @@ sealed class DeskState {
         var current=Current;
         if((direct ? page!=Screen.Home || !identity.Connected : page!=Screen.Accounts) || working!=Operation.None || current==null || slot==null || current.id!=identity.active ||
            slot.active || !profiles.slots.Contains(slot) || String.IsNullOrWhiteSpace(slot.email) ||
+           slot.NeedsLogin && (!manage || direct) ||
            slot.invalid && (!manage || direct || !slot.removable) || !Profiles.DistinctWorkspace(profiles.slots,slot) ||
            !Profiles.Valid(profiles.slots,slot.id,current.id))return false;
         fromHome=direct;suggestedReset=null;
@@ -74,7 +75,7 @@ sealed class DeskState {
     public bool CanRetry(){
         return pending==Operation.Switch && Current!=null && identity.active==source && Current.id==source &&
             target!=null && Profiles.Valid(profiles.slots,target.id,source) &&
-            profiles.slots.Any(s=>s.id==target.id && s.email==target.email && s.workspace==target.workspace && !s.invalid);
+            profiles.slots.Any(s=>s.id==target.id && s.email==target.email && s.workspace==target.workspace && !s.invalid && !s.NeedsLogin);
     }
     internal static Outcome SwitchResult(int code,Guid from,Guid to,Guid actual){
         if(actual==Guid.Empty || from==to)return Outcome.Unknown;

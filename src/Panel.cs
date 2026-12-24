@@ -263,8 +263,10 @@ partial class Pulse:Window {
         }
         if(name=="failed"){
             var missed=state.profiles.slots[1];
-            missed.pollFailed=missed.stale=true;missed.pollProblem=Profiles.Result.Diagnosis("timeout");
-            quotaProblem=missed.pollProblem;state.page=Screen.Accounts;return;
+            missed.pollFailed=missed.stale=true;missed.pollCode="timeout";
+            var expired=state.profiles.slots[0];
+            expired.pollFailed=expired.stale=true;expired.pollCode="reauth";
+            quotaProblem=Profiles.Result.Diagnosis("mixed");state.page=Screen.Accounts;return;
         }
         if(name=="mismatch" || name=="saved"){
             bool saved=name=="saved";
@@ -428,6 +430,9 @@ partial class Pulse:Window {
         if(op==Operation.Connect && ((!state.identity.New && !state.identity.Recoverable) || state.page!=Screen.Welcome))return;
         if(op!=Operation.Refresh && op!=Operation.Connect && (state.pending!=op || state.page!=Screen.Confirm))return;
         if(op!=Operation.Connect && (!state.identity.Connected || state.Current==null || state.Current.id!=state.identity.active))return;
+        if(op==Operation.Switch && state.target!=null && state.profiles.slots.Any(s=>s.id==state.target.id && s.NeedsLogin)){
+            state.pending=Operation.None;state.page=Screen.Accounts;state.notice=Profiles.Result.Diagnosis("reauth");Draw();return;
+        }
         current=Operate(op,background);
     }
     void CommitSelection(Guid id,Profiles profiles,Identity identity,DateTime since){
@@ -483,7 +488,7 @@ partial class Pulse:Window {
                 if(op==Operation.Refresh){
                     foreach(var slot in state.profiles.slots){
                         slot.measured=DateTime.UtcNow;
-                        if(tour){slot.pollFailed=slot.stale=false;slot.pollProblem=null;}
+                        if(tour){slot.pollFailed=slot.stale=false;slot.pollCode=null;}
                     }
                     if(tour)pollFailure=quotaProblem=null;
                     RenewExamples();

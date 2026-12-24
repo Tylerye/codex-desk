@@ -163,16 +163,17 @@ open class AccountController {
         guard !Task.isCancelled else { return }
         await refreshSubscriptionSnapshots()
         await withTaskGroup(of: UsageRefreshResult.self) { group in
-            let ordered = accounts.filter { $0.id == activeAccountID } + accounts.filter { $0.id != activeAccountID }
+            let active = activeAccountID
+            let ordered = accounts.filter { $0.id == active } + accounts.filter { $0.id != active }
             var queue = ordered.makeIterator()
             func enqueue(_ account: AccountProfile, into group: inout TaskGroup<UsageRefreshResult>) {
                 group.addTask { [store, codex] in
                     do {
-                        let home = await store.profileHome(id: account.id)
+                        let home = try await store.quotaHome(for: account, activeID: active)
                         try Task.checkCancellation()
-                        try await store.validateSavedProfile(account)
                         let usage = try await codex.readWeeklyUsage(profileHome: home)
-                        try await store.validateSavedProfile(account)
+                        try Task.checkCancellation()
+                        _ = try await store.quotaHome(for: account, activeID: active)
                         return .success(account.id, usage)
                     } catch {
                         return .failure(account.id, error.localizedDescription)

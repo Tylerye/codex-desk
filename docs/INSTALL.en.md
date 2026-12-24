@@ -1,17 +1,17 @@
 [← Codex Desk](../README.en.md) · [Русский](INSTALL.md) · **English** · [Prompts](../README.en.md#assistant)
 
-# Install or upgrade Codex Desk 1.1.0
+# Install or upgrade Codex Desk 1.1.1
 
 Use your regular Windows account. Stay signed in to Codex Desktop.
 
 ## 1. Get both files
 
-Save these two files from the **Assets** section of [release 1.1.0](https://github.com/Tylerye/codex-desk/releases/tag/v1.1.0) in the same folder.
+Save these two files from the **Assets** section of [release 1.1.1](https://github.com/Tylerye/codex-desk/releases/tag/v1.1.1) in the same folder.
 
-- [CodexDesk-1.1.0-win-x64.zip](https://github.com/Tylerye/codex-desk/releases/download/v1.1.0/CodexDesk-1.1.0-win-x64.zip) contains the app and updated engine.
-- [SHA256SUMS.txt](https://github.com/Tylerye/codex-desk/releases/download/v1.1.0/SHA256SUMS.txt) contains release checksums.
+- [CodexDesk-1.1.1-win-x64.zip](https://github.com/Tylerye/codex-desk/releases/download/v1.1.1/CodexDesk-1.1.1-win-x64.zip) contains the app and updated engine.
+- [SHA256SUMS.txt](https://github.com/Tylerye/codex-desk/releases/download/v1.1.1/SHA256SUMS.txt) contains release checksums.
 
-**Code → Download ZIP** gives you the source. First installs and upgrades from 1.0.4 require the full app ZIP. The patch is only for compatible versions of the built-in updater.
+**Code → Download ZIP** gives you the source. First installs and upgrades from 1.1.0 or earlier require the full app ZIP. The patch is only for compatible versions of the built-in updater.
 
 **New user?** [Verify the ZIP](#verify) and continue to step 3.
 
@@ -19,7 +19,7 @@ Save these two files from the **Assets** section of [release 1.1.0](https://gith
 ### If you already have Desk
 
 1. [Verify the ZIP](#verify) before stopping the old version. Finish dictation and disable **Запускать вместе с Codex** (Start with Codex) in the old copy if enabled.
-2. Select **Выйти** (Exit) in the Desk tray menu. The close button usually hides 1.0.4. On 1.0.3 use the close button. If you enabled persistent Skydive access using the script, [revoke it from the old folder](#skydive).
+2. Select **Выйти** (Exit) in the Desk tray menu. The close button usually hides 1.0.4 and 1.1.0. On 1.0.3 use the close button. If you enabled persistent Skydive access using the script, [revoke it from the old folder](#skydive).
 3. Keep the old folder intact. Back up `%LOCALAPPDATA%\CodexDesk\desk-v2.json` locally if present. For 1.0.3 also preserve `desk-v1.json`. These files contain preferences only.
 4. Extract to a **separate folder**. If `LocalHome.txt` or `UseExistingSwitcher.flag` existed beside the old EXE, copy them beside the new EXE **before launching**. Leave them absent if you never used them.
 5. Launch the new `CodexDesk.exe`. Check the active profile and account list, then select **Обновить** (Refresh). Under the same Windows account on the same PC, existing profiles should appear. If the list is empty, exit and check the paths and files in step 4 before adding or removing anything.
@@ -40,7 +40,7 @@ Save these two files from the **Assets** section of [release 1.1.0](https://gith
 Open the download folder in File Explorer. Type `powershell` in the address bar and press Enter. Paste the entire block below. It only reads the files and compares the ZIP's SHA-256 to the matching entry in SHA256SUMS.txt.
 
 ```powershell
-$zip = 'CodexDesk-1.1.0-win-x64.zip'
+$zip = 'CodexDesk-1.1.1-win-x64.zip'
 $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
 $pattern = '^[0-9a-fA-F]{64}\s+\*?' + [regex]::Escape($zip) + '$'
 $lines = @(Get-Content -LiteralPath 'SHA256SUMS.txt' -ErrorAction Stop |
@@ -57,7 +57,7 @@ Upgrading? [Return to the upgrade steps](#upgrade) before opening the new app.
 
 ## 3. Run Desk
 
-Choose **Extract All** and select a new local folder you can write to. Open the nested `CodexDesk-1.1.0-win-x64` folder. Keep `Engine`, `Modules` and `Onest` next to `CodexDesk.exe`. If you move the app, move the whole folder.
+Choose **Extract All** and select a new local folder you can write to. Open the nested `CodexDesk-1.1.1-win-x64` folder. Keep `Engine`, `Modules` and `Onest` next to `CodexDesk.exe`. If you move the app, move the whole folder.
 
 To try demo mode, open PowerShell in the folder containing the EXE and run
 

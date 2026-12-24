@@ -815,6 +815,23 @@ public actor AccountStore: AccountStoring {
               expected.email == nil || identity.email != nil else { throw AccountStoreError.activeCredentialMismatch }
     }
 
+    // A rate-limit read can refresh credentials. Never rotate the active
+    // session in an independent copy of Desktop's credential store.
+    func quotaHome(for expected: AccountProfile, activeID: UUID?) throws -> URL {
+        try verifyRegistry()
+        guard let activeID, try loadRegistry().activeAccountID == activeID else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        try validateSavedProfile(expected)
+        if expected.id != activeID { return profileHome(id: expected.id) }
+        let live = try readChecked(activeHomeURL.appending(path: "auth.json"))
+        guard let identity = try CredentialIdentity.decode(live), identity.matches(expected),
+              expected.email == nil || identity.email != nil else {
+            throw AccountStoreError.activeCredentialMismatch
+        }
+        return activeHomeURL
+    }
+
     private func installCredential(id: UUID, replacing previous: Data?, restoring: Bool) throws -> Data {
         let expected = try profile(id: id)
         let source = profileHome(id: id).appending(path: "auth.json")

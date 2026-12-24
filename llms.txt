@@ -1,18 +1,18 @@
-# Codex Desk 1.1.0
+# Codex Desk 1.1.1
 
 Independent Windows x64 companion to Codex Desktop. The interface is in Russian. Official project repository: https://github.com/Tylerye/codex-desk
 
 - [Russian overview and prompts](README.md#assistant)
 - [English overview and prompts](README.en.md#assistant)
-- [Установка и переход с 1.0.4](docs/INSTALL.md#upgrade)
+- [Установка и переход с 1.1.0](docs/INSTALL.md#upgrade)
 - [Setup and controls in English](docs/INSTALL.en.md)
 - [Profile storage and security](SECURITY.md)
 - [Build from source](docs/BUILD.md)
-- [Release 1.1.0](https://github.com/Tylerye/codex-desk/releases/tag/v1.1.0)
+- [Release 1.1.1](https://github.com/Tylerye/codex-desk/releases/tag/v1.1.1)
 
 ## Installation and upgrades
 
-Use only CodexDesk-1.1.0-win-x64.zip and SHA256SUMS.txt from that release. Both first installs and upgrades from 1.0.4 or earlier require the full ZIP because the bundled engine changed. Only compatible updates use a patch. Do not install a source archive or apply a patch manually. Follow the exact filename and SHA-256 check in docs/INSTALL.en.md. Stop if assets are missing, ambiguous or inconsistent.
+Use only CodexDesk-1.1.1-win-x64.zip and SHA256SUMS.txt from that release. Both first installs and upgrades from 1.1.0 or earlier require the full ZIP because the bundled engine changed. Only compatible updates use a patch. Do not install a source archive or apply a patch manually. Follow the exact filename and SHA-256 check in docs/INSTALL.en.md. Stop if assets are missing, ambiguous or inconsistent.
 
 Check for an existing copy first. Preserve its directory and back up %LOCALAPPDATA%\CodexDesk\desk-v2.json and the older desk-v1.json if present. Let the user stop dictation, disable the old startup shortcut and exit through the tray. Check the optional persistent Skydive grant with the user before replacing anything. Keep the existing Codex sign-in. Extract into a separate local folder. Preserve Engine, Modules and Onest beside CodexDesk.exe. Copy LocalHome.txt and UseExistingSwitcher.flag from the previous folder before launch only when already present. Do not create these files for a fresh installation.
 

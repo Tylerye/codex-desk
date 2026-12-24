@@ -50,7 +50,9 @@ class Slot {
     }
     internal string email,subscription,plan,workspace;
     internal bool conflict,invalid,removable,pollFailed,waiting;
-    internal string pollProblem;
+    internal string pollCode;
+    internal bool NeedsLogin {get{return pollFailed && pollCode=="reauth";}}
+    internal string pollProblem {get{return pollCode==null?null:Profiles.Result.Diagnosis(pollCode);}}
     internal string DisplayPlan {get{return plan=="Team"?"Business":plan;}}
     internal string ticket;
     internal Guid poll;
@@ -279,8 +281,11 @@ class Profiles {
                 case "cache":return "Кеш лимитов недоступен\nПроверь доступ и формат файла";
                 case "timeout":return "Codex не ответил вовремя\nПопробуй еще раз";
                 case "login":return "Проверь вход в Codex Desktop";
+                case "reauth":return "Войди заново в Codex под отмеченным аккаунтом";
+                case "network":return "Не удалось связаться с сервисом лимитов";
+                case "mixed":return "Причины указаны на карточках аккаунтов";
                 case "weekly":case "period":return "Codex не вернул лимит для этого тарифа";
-                default:return "Попробуй обновить лимиты позже";
+                default:return "Не удалось обновить лимиты\nПопробуй еще раз";
             }
         }
     }
@@ -298,7 +303,7 @@ class Profiles {
     internal static void AttachDates(Profiles v){
         lock(TimeLock)foreach(var row in v.slots){
             CheckPoll(row,lastPoll);
-            if(row.pollFailed)pollProblems.TryGetValue(row.id,out row.pollProblem);
+            if(row.pollFailed)pollProblems.TryGetValue(row.id,out row.pollCode);
             tickets.TryGetValue(row.id,out row.ticket);
             if(invalidSlots.Contains(row.id)){
                 row.removable=removableSlots.Contains(row.id);
@@ -312,7 +317,7 @@ class Profiles {
                 string problem;
                 if(pollProblems.TryGetValue(row.id,out problem) ||
                    !DeskPaths.HasPeriod(row.plan,row.five.HasValue,row.week.HasValue,row.month.HasValue)){
-                    row.pollFailed=row.stale=true;row.credits=null;row.pollProblem=problem??Result.Diagnosis("period");
+                    row.pollFailed=row.stale=true;row.credits=null;row.pollCode=problem??"period";
                 }
             }
             row.ApplyPeriod();
@@ -474,7 +479,7 @@ class Profiles {
                     }
                     Guid id;DateTime t;
                     if(parts.Length==3 && parts[0]=="profile-error" && Guid.TryParseExact(parts[1],"N",out id)){
-                        problems[id]=Result.Diagnosis(parts[2]);continue;
+                        problems[id]=parts[2];continue;
                     }
                     if(parts.Length==3 && parts[0]=="ticket" && Guid.TryParseExact(parts[1],"N",out id) &&
                        parts[2].Length==64 && parts[2].All(Uri.IsHexDigit)){confirmed[id]=parts[2];continue;}

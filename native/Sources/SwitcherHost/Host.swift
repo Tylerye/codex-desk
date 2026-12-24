@@ -161,7 +161,7 @@ private enum HostError: LocalizedError {
 struct SwitcherHost {
     static func main() async {
         if CommandLine.arguments.dropFirst().elementsEqual(["--desk-protocol"]) {
-            print("desk-host-110.2")
+            print("desk-host-110.3")
             return
         }
         let host = Host()

@@ -162,7 +162,7 @@ static class Bridge {
         })??throw new IOException();
         probe.StandardInput.Close();
         if(!probe.WaitForExit(5000)){probe.Kill(true);throw new IOException();}
-        if(probe.ExitCode!=0 || probe.StandardOutput.ReadToEnd().Trim()!="desk-host-110.2")throw new IOException();
+        if(probe.ExitCode!=0 || probe.StandardOutput.ReadToEnd().Trim()!="desk-host-110.3")throw new IOException();
         return host;
     }
     static bool AutoReset(){
@@ -357,6 +357,14 @@ static class Bridge {
         "The Codex executable could not be found."=>"missing",
         "Codex app-server did not respond before the timeout."=>"timeout",
         "Codex did not return an account identity."=>"login",
+        _ when error?.Contains("refresh token was revoked",StringComparison.OrdinalIgnoreCase)==true ||
+               error?.Contains("refresh_token_revoked",StringComparison.OrdinalIgnoreCase)==true ||
+               error?.Contains("refresh_token_reused",StringComparison.OrdinalIgnoreCase)==true ||
+               error?.Contains("refresh_token_expired",StringComparison.OrdinalIgnoreCase)==true ||
+               error?.Contains("refresh token has already been used",StringComparison.OrdinalIgnoreCase)==true ||
+               error?.Contains("refresh token has expired",StringComparison.OrdinalIgnoreCase)==true=>"reauth",
+        _ when error?.Contains("error sending request",StringComparison.OrdinalIgnoreCase)==true ||
+               error?.Contains("connection refused",StringComparison.OrdinalIgnoreCase)==true=>"network",
         "No weekly Codex Usage window is available."=>"weekly",
         _ when error?.StartsWith("Codex app-server failed to start:",StringComparison.Ordinal)==true=>"launch",
         _=>"unknown"
@@ -384,7 +392,7 @@ static class Bridge {
                         Console.WriteLine($"profile-error {row.Profile.Id:N} {failure}");
                     }
                     var kinds=rows.Where(x=>!fresh.Contains(x.Profile.Id)).Select(Kind).Distinct().ToArray();
-                    string reason=kinds.Length==1?kinds[0]:"unknown";
+                    string reason=kinds.Length==1?kinds[0]:"mixed";
                     if(reason=="unknown" && watch.Elapsed>=budget)reason="timeout";
                     Console.WriteLine($"quota-error {reason} {count} {rows.Length}");
                 }
@@ -580,6 +588,12 @@ static class Bridge {
         var rows=new[]{a,b}.Select(id=>new AccountRow(new Profile(id,"test",null),"X",null,null)).ToArray();
         var s=AccountSnapshot.Empty with {Accounts=rows,ActiveAccountID=a};
         if(LoginInspector.Test()!=0 || !CliDiscovery.Test() ||
+           FailureKind("Your refresh token was revoked.")!="reauth" ||
+           FailureKind("Codex app-server error: refresh_token_revoked")!="reauth" ||
+           FailureKind("refresh_token_reused")!="reauth" ||
+           FailureKind("refresh_token_expired")!="reauth" ||
+           FailureKind("error sending request")!="network" ||
+           FailureKind("refresh timed out")!="unknown" ||
            FailureKind("The Codex executable could not be found.")!="missing" ||
            FailureKind("private detail")!="unknown")return 1;
         if(DesktopController.SameOwner(1,2,true) || DesktopController.SameOwner(1,1,false) ||
@@ -615,6 +629,11 @@ static class Bridge {
            !Passive(@"runtimes\cua_node\0123456789abcdef\bin\node_repl.exe") ||
            !Passive(@"runtimes\cua_node\0123456789abcdef\bin\node_modules\@oai\sky\bin\windows\swift\x64\codex-computer-use-swift.exe") ||
            !DesktopProcessTree.WaitOnly(Path.Combine(system,"conhost.exe"),local,system) ||
+           !DesktopProcessTree.WaitOnly(Path.Combine(system,@"OpenSSH\ssh.EXE"),local,system) ||
+           DesktopProcessTree.IsComponent(root,Path.Combine(system,@"OpenSSH\ssh.exe")) ||
+           DesktopProcessTree.WaitOnly(Path.Combine(local,@"OpenSSH\ssh.exe"),local,system) ||
+           DesktopProcessTree.WaitOnly(Path.Combine(system,@"OpenSSH\ssh-agent.exe"),local,system) ||
+           DesktopProcessTree.WaitOnly(Path.Combine(system,@"OpenSSH\..\ssh.exe"),local,system) ||
            Passive(@"bin\0123456789abcdef\pwsh.exe") || Passive(@"bin\not-a-version\codex.exe") ||
            Passive(@"bin\0123456789abcdef\conhost.exe") || Passive(@"bin\0123456789abcdef\..\codex.exe") ||
            DesktopProcessTree.WaitOnly(@"C:\Other\bin\0123456789abcdef\codex.exe",local,system))return 1;

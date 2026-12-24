@@ -103,6 +103,17 @@ partial class Pulse {
     internal static string PollHint(Slot item){
         return "Нет свежего замера\n"+(item.pollProblem??"Нажми «Обновить», чтобы повторить");
     }
+    static string PollLabel(Slot item){
+        var reason=item.pollCode;
+        if(reason=="reauth")return "Войди заново";
+        if(reason=="login")return "Проверь вход";
+        if(reason=="timeout")return "Нет ответа";
+        if(reason=="network")return "Нет связи";
+        if(reason=="cache")return "Ошибка кеша";
+        if(reason=="period")return "Нет лимита";
+        if(reason=="launch" || reason=="missing")return "Сбой запуска";
+        return "Сбой обновления";
+    }
     UIElement CardContent(Slot item){
         var head=Columns(-1,0);
         var title=Put(head,Txt(item.email??"Нет адреса",14,null,600));
@@ -119,7 +130,7 @@ partial class Pulse {
         var tariff=Put(bottom,Txt(caption,11.5,art.tone));
         Hint(tariff,"По данным последнего входа  "+caption);
         bool failed=item.pollFailed && !item.invalid;
-        var detail=Put(bottom,Txt(failed?"Сбой обновления":item.waiting?"Ждем замер":"Сбросов: "+(item.credits.HasValue?item.credits.ToString():"—"),11.5,failed?Danger:art.tone),1);
+        var detail=Put(bottom,Txt(failed?PollLabel(item):item.waiting?"Ждем замер":"Сбросов: "+(item.credits.HasValue?item.credits.ToString():"—"),11.5,failed?Danger:art.tone),1);
         if(failed)Hint(detail,PollHint(item));
         FrameworkElement five=item.SingleWindow?
             (FrameworkElement)Space(Txt(item.Monthly?"Месячный лимит":"Недельный лимит",11.5,art.tone,500),0,4,0,4):UsageLine("5 ч",item.five,item.fiveReset);
@@ -158,7 +169,8 @@ partial class Pulse {
         foreach(var slot in state.profiles.slots){
             Button b;if(!cards.TryGetValue(slot.id,out b))continue;
             if(b.IsKeyboardFocused && !allowed)focusedSlot=slot.id;
-            b.IsEnabled=allowed&&!slot.active && (!slot.invalid || state.manage && slot.removable) && Profiles.DistinctWorkspace(state.profiles.slots,slot);
+            b.IsEnabled=allowed&&!slot.active && (state.manage || !slot.NeedsLogin) &&
+                (!slot.invalid || state.manage && slot.removable) && Profiles.DistinctWorkspace(state.profiles.slots,slot);
             bool deleting=state.manage && !slot.active && b.IsEnabled;
             b.Background=slot.active?art.active:art.glass;
             b.Opacity=state.manage && slot.active?.62:1;
@@ -328,7 +340,7 @@ partial class Pulse {
         var previous=state.profiles;state.profiles=next;
         foreach(var slot in next.slots){
             var old=previous.slots.First(x=>x.id==slot.id);
-            if(slot.month!=old.month || slot.monthReset!=old.monthReset || slot.monthDays!=old.monthDays || slot.waiting!=old.waiting || slot.pollFailed!=old.pollFailed || slot.pollProblem!=old.pollProblem || slot.workspace!=old.workspace || slot.removable!=old.removable || slot.invalid!=old.invalid || slot.conflict!=old.conflict || slot.plan!=old.plan || slot.email!=old.email || slot.five!=old.five || slot.week!=old.week || slot.subscription!=old.subscription ||
+            if(slot.month!=old.month || slot.monthReset!=old.monthReset || slot.monthDays!=old.monthDays || slot.waiting!=old.waiting || slot.pollFailed!=old.pollFailed || slot.pollCode!=old.pollCode || slot.workspace!=old.workspace || slot.removable!=old.removable || slot.invalid!=old.invalid || slot.conflict!=old.conflict || slot.plan!=old.plan || slot.email!=old.email || slot.five!=old.five || slot.week!=old.week || slot.subscription!=old.subscription ||
                slot.fiveReset!=old.fiveReset || slot.weekReset!=old.weekReset || slot.credits!=old.credits ||
                force || minute!=listMinute)
                 cards[slot.id].Content=CardContent(slot);

@@ -1,15 +1,17 @@
 [Русский](README.md) · **English** · [Setup](docs/INSTALL.en.md) · [Upgrade](#upgrade) · [Screenshots](#gallery) · [Prompts](#assistant)
 
-[![Codex Desk 1.1.0 · Windows x64](docs/images/cover-en.png)](https://github.com/Tylerye/codex-desk/releases/tag/v1.1.0)
+[![Codex Desk 1.1.1 · Windows x64](docs/images/cover-en.png)](https://github.com/Tylerye/codex-desk/releases/tag/v1.1.1)
 
-**[Download 1.1.0 for Windows x64](https://github.com/Tylerye/codex-desk/releases/download/v1.1.0/CodexDesk-1.1.0-win-x64.zip)** &nbsp; · &nbsp; [SHA256SUMS.txt](https://github.com/Tylerye/codex-desk/releases/download/v1.1.0/SHA256SUMS.txt) &nbsp; · &nbsp; [Verify ZIP](docs/INSTALL.en.md#verify) &nbsp; · &nbsp; [Release notes](https://github.com/Tylerye/codex-desk/releases/tag/v1.1.0)
+**[Download 1.1.1 for Windows x64](https://github.com/Tylerye/codex-desk/releases/download/v1.1.1/CodexDesk-1.1.1-win-x64.zip)** &nbsp; · &nbsp; [SHA256SUMS.txt](https://github.com/Tylerye/codex-desk/releases/download/v1.1.1/SHA256SUMS.txt) &nbsp; · &nbsp; [Verify ZIP](docs/INSTALL.en.md#verify) &nbsp; · &nbsp; [Release notes](https://github.com/Tylerye/codex-desk/releases/tag/v1.1.1)
 
 Codex Desk is an independent companion for Codex Desktop. Pin the panel to see remaining limits and reset times, or select a chat to check token usage. The interface is in Russian. The [setup guide](docs/INSTALL.en.md) translates the controls.
 
 <a id="upgrade"></a>
-## Getting started with 1.1.0
+## Getting started with 1.1.1
 
-**Already using 1.0.4 or earlier?** Get the full ZIP above. The new profile engine requires a complete download. Stay signed in to Codex.
+Desk now checks the active account’s limits using the same sign-in as Codex Desktop. If a card says **Войди заново**, sign in again through Codex Desktop and confirm the profile in Desk. A timeout alone does not require a new sign-in.
+
+**Already using 1.1.0 or earlier?** Get the full ZIP above. The new profile engine requires a complete download. Stay signed in to Codex.
 
 1. [Verify the ZIP](docs/INSTALL.en.md#verify). Finish dictation, disable startup in the old copy and select **Выйти** (Exit) from the tray.
 2. [Preserve settings and paths](docs/INSTALL.en.md#upgrade). Extract to a different folder. Follow the transfer steps if you enabled persistent Skydive access.
@@ -20,7 +22,7 @@ Codex Desk is an independent companion for Codex Desktop. Pin the panel to see r
 <a id="gallery"></a>
 ## Check your remaining limits
 
-In 1.1.0, limits sit above the token counters. Choose **Все аккаунты** (All accounts) to compare plans. For example, **1.6 of 2 (80%)** means the two Plus profiles have an average of 80% left. The time below the bar is the next reset.
+In 1.1.1, limits sit above the token counters. Choose **Все аккаунты** (All accounts) to compare plans. For example, **1.6 of 2 (80%)** means the two Plus profiles have an average of 80% left. The time below the bar is the next reset.
 
 <p align="center"><a href="docs/images/home.png"><img src="docs/images/home.png" width="36%" alt="Projects, limits and token usage"></a> &nbsp; <a href="docs/images/totals.png"><img src="docs/images/totals.png" width="44%" alt="Average remaining by plan"></a></p>
 
@@ -62,9 +64,9 @@ Expand one option and copy the text into an assistant with access to your PC.
 <summary><strong>First install</strong></summary>
 
 ```text
-Help me install Codex Desk 1.1.0 for Windows x64.
-https://github.com/Tylerye/codex-desk/releases/tag/v1.1.0
-Download only CodexDesk-1.1.0-win-x64.zip and SHA256SUMS.txt from Assets. Require exactly one matching line for this filename and verify SHA-256. Stop on any missing file or mismatch.
+Help me install Codex Desk 1.1.1 for Windows x64.
+https://github.com/Tylerye/codex-desk/releases/tag/v1.1.1
+Download only CodexDesk-1.1.1-win-x64.zip and SHA256SUMS.txt from Assets. Require exactly one matching line for this filename and verify SHA-256. Stop on any missing file or mismatch.
 If Desk is already installed, stop and offer the upgrade instructions.
 Extract the entire ZIP into a new local folder.
 Run only CodexDesk.exe --smoke as a regular user. Report version, path, exit code and manual checks. Do not close Codex, inspect sign-in files, switch accounts, change permissions or startup, or delete anything.
@@ -76,9 +78,9 @@ Run only CodexDesk.exe --smoke as a regular user. Report version, path, exit cod
 <summary><strong>Upgrade an existing copy</strong></summary>
 
 ```text
-Upgrade my existing Codex Desk installation to 1.1.0 for Windows x64.
-https://github.com/Tylerye/codex-desk/releases/tag/v1.1.0
-Download only CodexDesk-1.1.0-win-x64.zip and SHA256SUMS.txt from Assets. Require exactly one matching line for this filename and verify SHA-256. Stop on any missing file or mismatch.
+Upgrade my existing Codex Desk installation to 1.1.1 for Windows x64.
+https://github.com/Tylerye/codex-desk/releases/tag/v1.1.1
+Download only CodexDesk-1.1.1-win-x64.zip and SHA256SUMS.txt from Assets. Require exactly one matching line for this filename and verify SHA-256. Stop on any missing file or mismatch.
 Identify the existing folder and version. Ask if ambiguous. Wait for me to finish dictation, disable startup and exit Desk via the tray. If persistent Skydive access is configured, explain the steps in docs/INSTALL.en.md and wait for my decision. Preserve the old folder and back up desk-v2.json locally if present.
 Extract the entire ZIP into a new local folder. Before launch, copy LocalHome.txt and UseExistingSwitcher.flag from the old folder only if present.
 Run only CodexDesk.exe --smoke as a regular user. Report version, path, exit code and manual checks. Do not close Codex, inspect sign-in files, switch accounts, change permissions or startup, or delete anything.

@@ -23,8 +23,9 @@ internal static class DesktopProcessTree
     internal static bool WaitOnly(string? candidate,string local,string system){
         if(string.IsNullOrWhiteSpace(candidate) || !Path.IsPathFullyQualified(candidate) ||
             !string.Equals(Path.GetFullPath(candidate),candidate,StringComparison.OrdinalIgnoreCase))return false;
-        if(!string.IsNullOrEmpty(system) && string.Equals(candidate,Path.Combine(system,"conhost.exe"),
-            StringComparison.OrdinalIgnoreCase))return true;
+        if(!string.IsNullOrEmpty(system) &&
+           (string.Equals(candidate,Path.Combine(system,"conhost.exe"),StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(candidate,Path.Combine(system,"OpenSSH","ssh.exe"),StringComparison.OrdinalIgnoreCase)))return true;
         if(string.IsNullOrEmpty(local))return false;
         string prefix=Path.Combine(local,"OpenAI","Codex")+Path.DirectorySeparatorChar;
         if(!candidate.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))return false;
